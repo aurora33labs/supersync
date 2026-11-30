@@ -1,0 +1,22 @@
+# Build the desktop client locally on Arch; no AUR publication is performed.
+pkgname=supersync
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Archivos y notas compartidos por proyectos'
+arch=('x86_64')
+url='https://github.com/aurora33labs/supersync'
+license=('AGPL-3.0-or-later')
+depends=('webkit2gtk-4.1' 'libappindicator-gtk3' 'libsecret')
+makedepends=('rust' 'nodejs' 'npm')
+source=('supersync-source.tar.gz')
+sha256sums=('SKIP')
+build() {
+  cd "$srcdir/supersync-source/apps/desktop"
+  npm install
+  npm run tauri -- build --no-bundle
+}
+package() {
+  install -Dm755 "$srcdir/supersync-source/target/release/supersync-desktop" "$pkgdir/usr/bin/supersync-desktop"
+  install -Dm644 "$srcdir/supersync-source/deploy/supersync.desktop" "$pkgdir/usr/share/applications/supersync.desktop"
+  install -Dm644 "$srcdir/supersync-source/apps/desktop/src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/supersync.png"
+}

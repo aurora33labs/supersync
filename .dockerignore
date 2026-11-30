@@ -1,0 +1,10 @@
+.git
+.cache
+target
+**/node_modules
+**/dist
+.env
+data
+.supersync-transfers
+deploy/private
+railway.json

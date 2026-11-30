@@ -1,0 +1,103 @@
+/* HUD skin: chamfered corners, corner brackets and data lines. Loaded last; purely decorative.
+   Chamfers use clip-path, so the cut edge is redrawn with a gradient (--edge) and focus rings are
+   drawn inside the shape, where the clip can't hide them. */
+
+/* ---------- Chamfered corners (top-right and bottom-left) ---------- */
+.card, .dialog, .auth-card, .cmdk-dialog, .table-wrap, .empty:not(.plain), .bulk-bar, .preview-inline,
+.item-card, .side-card,
+.btn:not(.btn-ghost):not(.btn-link):not(.btn-danger-ghost), .kofi, .segmented, .search-trigger, .logo-mark {
+  --c: var(--cut);
+  --edge: var(--border);
+  clip-path: polygon(0 0, calc(100% - var(--c)) 0, 100% var(--c), 100% 100%, var(--c) 100%, 0 calc(100% - var(--c)));
+  background-image:
+    linear-gradient(to bottom left, transparent calc(50% - 0.75px), var(--edge) calc(50% - 0.75px), var(--edge) calc(50% + 0.75px), transparent calc(50% + 0.75px)),
+    linear-gradient(to bottom left, transparent calc(50% - 0.75px), var(--edge) calc(50% - 0.75px), var(--edge) calc(50% + 0.75px), transparent calc(50% + 0.75px)) !important;
+  background-size: var(--c) var(--c) !important;
+  background-position: right top, left bottom !important;
+  background-repeat: no-repeat !important;
+  background-origin: border-box !important;
+}
+.item-card, .side-card, .btn, .kofi, .segmented, .search-trigger, .logo-mark, .bulk-bar { --c: var(--cut-sm); }
+.btn-sm { --c: 0.375rem; }
+.btn, .segmented, .search-trigger { --edge: var(--border-strong); }
+.segmented, .search-trigger { --edge: var(--input-border); }
+.btn-primary, .logo-mark { --edge: var(--accent); }
+.btn-danger { --edge: var(--danger); }
+.btn:not(.btn-ghost):not(.btn-link):not(.btn-danger-ghost):focus-visible, .kofi:focus-visible, .search-trigger:focus-visible,
+.item-card-link:focus-visible {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: -5px;
+}
+.btn-primary:focus-visible, .btn-danger:focus-visible { outline-color: var(--accent-text) !important; }
+.item-card-link:focus-visible { outline-offset: -4px; }
+
+/* ---------- HUD corner brackets (top-left and bottom-right) ---------- */
+.card, .auth-card, .item-card { position: relative; }
+.card::after, .auth-card::after, .dialog::after, .cmdk-dialog::after, .item-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  --b: var(--highlight);
+  background:
+    linear-gradient(var(--b), var(--b)) left top / 0.875rem 2px no-repeat,
+    linear-gradient(var(--b), var(--b)) left top / 2px 0.875rem no-repeat,
+    linear-gradient(var(--b), var(--b)) right bottom / 0.875rem 2px no-repeat,
+    linear-gradient(var(--b), var(--b)) right bottom / 2px 0.875rem no-repeat;
+}
+/* Item cards only light up on hover or focus, so a full grid stays calm. */
+.item-card::after { opacity: 0; transition: opacity var(--fast) var(--ease); }
+.item-card:hover::after, .item-card:focus-within::after { opacity: 1; }
+
+/* ---------- Section labels: // PROJECTS ---------- */
+.section-title::before, .nav-heading > span::before, .menu-label::before, [cmdk-group-heading]::before, .toc-title::before {
+  content: '// ';
+  content: '// ' / '';
+  color: var(--accent-fg);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+/* ---------- Page title data line ---------- */
+.page-header {
+  padding-bottom: var(--space-4);
+  background:
+    linear-gradient(var(--highlight), var(--highlight)) left bottom / 3rem 2px no-repeat,
+    linear-gradient(var(--border), var(--border)) left bottom / 100% 1px no-repeat;
+}
+
+/* ---------- Navigation ---------- */
+.nav-link.active {
+  background: var(--accent-soft);
+  color: var(--accent-fg);
+  border-color: transparent;
+  box-shadow: inset 3px 0 0 var(--highlight);
+}
+.nav-link.active svg { color: var(--accent-fg); }
+.tabs-list button[data-state='active']::after { left: 0; right: 0; height: 3px; }
+.menu-item[data-highlighted] { box-shadow: inset 2px 0 0 var(--highlight); }
+[cmdk-item][data-selected='true'] { box-shadow: inset 3px 0 0 var(--highlight); }
+
+/* ---------- Toasts: status bar on the left ---------- */
+.toast { box-shadow: inset 3px 0 0 var(--highlight), var(--shadow-lg); }
+.toast.ok { box-shadow: inset 3px 0 0 var(--ok), var(--shadow-lg); }
+.toast.error { box-shadow: inset 3px 0 0 var(--danger), var(--shadow-lg); }
+
+/* ---------- Type details ---------- */
+.btn, .chip, .segmented button, .tabs-list button, .badge, .kbd, kbd { letter-spacing: 0.02em; }
+.badge, .kbd, kbd, .versions .v { font-family: var(--mono); }
+.logo-mark { background-color: var(--accent); color: var(--accent-text); box-shadow: none; font-family: var(--mono); }
+
+/* ---------- Micro glitch (disabled by prefers-reduced-motion in base.css) ---------- */
+@keyframes glitch {
+  0%, 100% { transform: none; text-shadow: none; }
+  20% { transform: translate(-1px, 1px); text-shadow: 2px 0 var(--highlight), -2px 0 var(--info); }
+  40% { transform: translate(1px, -1px); text-shadow: -2px 0 var(--highlight), 2px 0 var(--info); }
+  60% { transform: translate(-1px, 0); text-shadow: 1px 0 var(--highlight); }
+  80% { transform: translate(1px, 0); text-shadow: none; }
+}
+.brand:hover .logo-mark, .btn-primary:hover:not(:disabled) { animation: glitch 260ms steps(2, end) 1; }
+
+/* Crisp 2px focus edge on fields instead of a soft halo. */
+.input:focus, .select:focus, .textarea:focus, .tag-input:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.file-tile[aria-pressed='true'] { box-shadow: 0 0 0 1px var(--accent); }

@@ -1,0 +1,783 @@
+//! Who may do what: every role and token kind against the routes that guard content, plus the
+//! destructive paths (purge, garbage collection, expired tickets, snapshots with files).
+mod common;
+use common::*;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use supersync_server::{Config, admin};
+
+#[tokio::test]
+async fn roles_and_tokens_matrix() {
+    let s = server().await;
+    let owner = s.account("olga").await;
+    let editor = s.account("eddie").await;
+    let reader = s.account("rita").await;
+    let stranger = s.account("sam").await;
+    let p = s
+        .ok("POST", "/projects", &owner, json!({"name":"Shared"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let q = s
+        .ok("POST", "/projects", &owner, json!({"name":"Other"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Owners add existing people only if they already share a project; a stranger looks unknown.
+    let (status, _) = s
+        .call(
+            "PUT",
+            &format!("/projects/{p}/members"),
+            &owner,
+            json!({"username":"eddie","role":"editor"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    s.join(&owner, &p, &editor, "editor").await;
+    s.join(&owner, &p, &reader, "reader").await;
+    // Now that they share a project, Ed can be added to the other one directly.
+    s.ok(
+        "PUT",
+        &format!("/projects/{q}/members"),
+        &owner,
+        json!({"username":"eddie","role":"reader"}),
+    )
+    .await;
+
+    let item = s
+        .ok(
+            "POST",
+            &format!("/projects/{p}/items"),
+            &owner,
+            note("Plan"),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let editor_write = s.token(&editor, Some(&p), "write").await;
+    let editor_read = s.token(&editor, Some(&p), "read").await;
+    let editor_other = s.token(&editor, Some(&q), "read").await;
+    let owner_pat = s.token(&owner, None, "write").await;
+    // A reader may hold a read token but never a write one.
+    let (status, _) = s
+        .call(
+            "POST",
+            "/tokens",
+            &reader,
+            json!({"project_id":p,"scope":"write","label":"x"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    struct Case<'a> {
+        who: &'a str,
+        token: &'a str,
+        read: bool,
+        write: bool,
+        manage: bool,
+    }
+    let cases = [
+        Case {
+            who: "owner",
+            token: &owner,
+            read: true,
+            write: true,
+            manage: true,
+        },
+        Case {
+            who: "editor",
+            token: &editor,
+            read: true,
+            write: true,
+            manage: false,
+        },
+        Case {
+            who: "reader",
+            token: &reader,
+            read: true,
+            write: false,
+            manage: false,
+        },
+        Case {
+            who: "stranger",
+            token: &stranger,
+            read: false,
+            write: false,
+            manage: false,
+        },
+        Case {
+            who: "editor write token",
+            token: &editor_write,
+            read: true,
+            write: true,
+            manage: false,
+        },
+        Case {
+            who: "editor read token",
+            token: &editor_read,
+            read: true,
+            write: false,
+            manage: false,
+        },
+        Case {
+            who: "token for another project",
+            token: &editor_other,
+            read: false,
+            write: false,
+            manage: false,
+        },
+        // Agent tokens never manage members or settings, even the owner's.
+        Case {
+            who: "owner's token",
+            token: &owner_pat,
+            read: true,
+            write: true,
+            manage: false,
+        },
+    ];
+    for c in cases {
+        let expect = |allowed: bool| if allowed { "allowed" } else { "refused" };
+        let (status, _) = s
+            .call("GET", &format!("/projects/{p}/items"), c.token, Value::Null)
+            .await;
+        assert_eq!(status.is_success(), c.read, "{} list: {status}", c.who);
+        let (status, _) = s
+            .call("GET", &format!("/items/{item}"), c.token, Value::Null)
+            .await;
+        assert_eq!(status.is_success(), c.read, "{} read item: {status}", c.who);
+        let (status, _) = s
+            .call(
+                "GET",
+                &format!("/projects/{p}/events"),
+                c.token,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status.is_success(), c.read, "{} activity: {status}", c.who);
+        let (status, body) = s
+            .call(
+                "POST",
+                &format!("/projects/{p}/items"),
+                c.token,
+                note(c.who),
+            )
+            .await;
+        assert_eq!(
+            status.is_success(),
+            c.write,
+            "{} publish should be {}: {status} {body}",
+            c.who,
+            expect(c.write)
+        );
+        let (status, _) = s
+            .call(
+                "POST",
+                &format!("/projects/{p}/uploads"),
+                c.token,
+                json!({"name":"a.txt","size":1,"sha256":"","media_type":"text/plain"}),
+            )
+            .await;
+        assert_eq!(status.is_success(), c.write, "{} upload: {status}", c.who);
+        let (status, _) = s
+            .call(
+                "PATCH",
+                &format!("/projects/{p}"),
+                c.token,
+                json!({"name":"Renamed"}),
+            )
+            .await;
+        assert_eq!(status.is_success(), c.manage, "{} rename: {status}", c.who);
+        let (status, _) = s
+            .call(
+                "POST",
+                &format!("/projects/{p}/invites"),
+                c.token,
+                json!({"role":"reader"}),
+            )
+            .await;
+        assert_eq!(status.is_success(), c.manage, "{} invite: {status}", c.who);
+        let (status, _) = s.call("GET", "/admin/users", c.token, Value::Null).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{} admin", c.who);
+    }
+    // Purging is for owners only, and only from the trash.
+    let (status, _) = s
+        .call("POST", &format!("/items/{item}/purge"), &owner, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    s.ok("DELETE", &format!("/items/{item}"), &editor, Value::Null)
+        .await;
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/items/{item}/purge"),
+            &editor,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/items/{item}/purge"),
+            &owner_pat,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    s.ok("POST", &format!("/items/{item}/purge"), &owner, Value::Null)
+        .await;
+    let (status, _) = s
+        .call("GET", &format!("/items/{item}"), &owner, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A password change ends other sessions and, by default, agent tokens.
+    let second = s.login("eddie").await;
+    s.ok(
+        "POST",
+        "/me/password",
+        &editor,
+        json!({"current":"a-long-test-password","new":"another-long-password"}),
+    )
+    .await;
+    for gone in [&second, &editor_write, &editor_read] {
+        let (status, _) = s.call("GET", "/me", gone, Value::Null).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, _) = s.call("GET", "/me", &editor, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Upload a small file through the chunked API and return its upload id.
+async fn upload(s: &Server, token: &str, project: &str, bytes: &'static [u8]) -> String {
+    let created = s
+        .ok(
+            "POST",
+            &format!("/projects/{project}/uploads"),
+            token,
+            json!({"name":"data.bin","size":bytes.len(),"sha256":"","media_type":"application/octet-stream"}),
+        )
+        .await;
+    let id = created["id"].as_str().unwrap().to_string();
+    let r = s
+        .http
+        .patch(format!("{}/api/v1/uploads/{id}", s.url))
+        .bearer_auth(token)
+        .header("upload-offset", "0")
+        .body(bytes)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let sha = {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(bytes))
+    };
+    // A wrong hash is refused; the right one finishes.
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/uploads/{id}/finish"),
+            token,
+            json!({"sha256":"0".repeat(64)}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    s.ok(
+        "POST",
+        &format!("/uploads/{id}/finish"),
+        token,
+        json!({"sha256":sha}),
+    )
+    .await;
+    id
+}
+
+#[tokio::test]
+async fn purge_then_cleanup_removes_the_file_and_snapshots_keep_files() {
+    let s = server().await;
+    let root = s.login("root").await;
+    let p = s
+        .ok("POST", "/projects", &root, json!({"name":"Files"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let kept_upload = upload(&s, &root, &p, b"kept forever").await;
+    let gone_upload = upload(&s, &root, &p, b"purged soon").await;
+    let mut file = note("Kept");
+    file["upload_ids"] = json!([kept_upload]);
+    s.ok("POST", &format!("/projects/{p}/items"), &root, file)
+        .await;
+    let mut file = note("Gone");
+    file["upload_ids"] = json!([gone_upload]);
+    let gone = s
+        .ok("POST", &format!("/projects/{p}/items"), &root, file)
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let blob = |bytes: &[u8]| {
+        use sha2::Digest;
+        s.state
+            .config
+            .data_dir
+            .join("blobs")
+            .join(&p)
+            .join(hex::encode(sha2::Sha256::digest(bytes)))
+    };
+    assert!(blob(b"purged soon").exists());
+    s.ok("DELETE", &format!("/items/{gone}"), &root, Value::Null)
+        .await;
+    s.ok("POST", &format!("/items/{gone}/purge"), &root, Value::Null)
+        .await;
+    // Files of purged items go with the next cleanup once they have sat unused for a week.
+    sqlx::query("UPDATE uploads SET last_active=0 WHERE id=?")
+        .bind(&gone_upload)
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    admin::cleanup(&s.state).await.unwrap();
+    assert!(!blob(b"purged soon").exists());
+    assert!(blob(b"kept forever").exists());
+
+    // Snapshots carry the files their publications use, byte for byte.
+    let out = tempfile::tempdir().unwrap();
+    admin::snapshot(&s.state, out.path()).await.unwrap();
+    let copy = {
+        use sha2::Digest;
+        out.path()
+            .join("blobs")
+            .join(&p)
+            .join(hex::encode(sha2::Sha256::digest(b"kept forever")))
+    };
+    assert_eq!(std::fs::read(copy).unwrap(), b"kept forever");
+    let restored = supersync_server::open(Config::new(out.path().into()))
+        .await
+        .unwrap();
+    let titles: Vec<String> = sqlx::query_scalar("SELECT title FROM revisions")
+        .fetch_all(&restored.db)
+        .await
+        .unwrap();
+    assert_eq!(titles, ["Kept"]);
+}
+
+#[tokio::test]
+async fn cancelled_uploads_free_their_space_and_pending_bytes_are_capped() {
+    let mut config = Config::new(tempfile::tempdir().unwrap().keep());
+    config.max_file_size = 100;
+    let dir = tempfile::tempdir().unwrap();
+    config.data_dir = dir.path().join("data");
+    let state = supersync_server::open(config).await.unwrap();
+    admin::create_admin(&state, "root", "a-long-test-password")
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let router = supersync_server::router(state.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let s = Server {
+        _dir: dir,
+        state,
+        url,
+        http: reqwest::Client::new(),
+        task,
+    };
+    let root = s.login("root").await;
+    let p = s
+        .ok("POST", "/projects", &root, json!({"name":"Quota"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let start = |size: u64| {
+        let s = &s;
+        let root = root.clone();
+        let p = p.clone();
+        async move {
+            s.call(
+                "POST",
+                &format!("/projects/{p}/uploads"),
+                &root,
+                json!({"name":"big.bin","size":size,"sha256":"","media_type":"application/octet-stream"}),
+            )
+            .await
+        }
+    };
+    // Four files' worth of unfinished uploads is the most one person can hold.
+    let mut ids = vec![];
+    for _ in 0..4 {
+        let (status, body) = start(100).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        ids.push(body["id"].as_str().unwrap().to_string());
+    }
+    let (status, body) = start(1).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(body["code"], "too_many_pending");
+    s.ok(
+        "DELETE",
+        &format!("/uploads/{}", ids[0]),
+        &root,
+        Value::Null,
+    )
+    .await;
+    let (status, _) = start(1).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = s
+        .call("GET", &format!("/uploads/{}", ids[0]), &root, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn project_and_account_lifecycle() {
+    let s = server().await;
+    let root = s.login("root").await;
+    let olga = s.account("olga").await;
+    let eddie = s.account("eddie").await;
+    let sam = s.account("sam").await;
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Shared"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let alone = s
+        .ok("POST", "/projects", &olga, json!({"name":"Mine"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.join(&olga, &p, &eddie, "editor").await;
+
+    // Members leave; owners can't until they hand the project over.
+    s.ok("POST", &format!("/projects/{p}/leave"), &eddie, Value::Null)
+        .await;
+    let (status, _) = s
+        .call("GET", &format!("/projects/{p}/items"), &eddie, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = s
+        .call("POST", &format!("/projects/{p}/leave"), &olga, Value::Null)
+        .await;
+    assert_eq!(body["code"], "owner_cannot_leave", "{status}");
+    s.join(&olga, &p, &eddie, "editor").await;
+
+    // Agent work shows which token did it, and each token has its own history.
+    let agent = s.token(&eddie, Some(&p), "write").await;
+    s.ok(
+        "POST",
+        &format!("/projects/{p}/items"),
+        &agent,
+        note("From the agent"),
+    )
+    .await;
+    let events = s
+        .ok(
+            "GET",
+            &format!("/projects/{p}/events?order=desc"),
+            &olga,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(events["items"][0]["action"], "published");
+    assert_eq!(events["items"][0]["via"], "agent");
+    let tokens = s.ok("GET", "/tokens", &eddie, Value::Null).await;
+    let id = tokens
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["scope"] == "write")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.ok(
+        "PATCH",
+        &format!("/tokens/{id}"),
+        &eddie,
+        json!({"label":"Claude Code"}),
+    )
+    .await;
+    let history = s
+        .ok("GET", &format!("/tokens/{id}/events"), &eddie, Value::Null)
+        .await;
+    assert_eq!(history[0]["action"], "published");
+    assert_eq!(history[0]["project_name"], "Shared");
+    let (status, _) = s
+        .call("GET", &format!("/tokens/{id}/events"), &olga, Value::Null)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "other people's token history is just empty"
+    );
+    // Lifetimes are chosen within limits.
+    let (status, _) = s
+        .call(
+            "POST",
+            "/tokens",
+            &eddie,
+            json!({"project_id":p,"scope":"read","label":"x","days":400}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Ownership moves to a member; the old owner stays as an editor.
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/projects/{p}/transfer"),
+            &olga,
+            json!({"user_id":"nobody"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let eddie_id = s.ok("GET", "/me", &eddie, Value::Null).await["id"].clone();
+    s.ok(
+        "POST",
+        &format!("/projects/{p}/transfer"),
+        &olga,
+        json!({"user_id":eddie_id}),
+    )
+    .await;
+    let (status, _) = s
+        .call(
+            "PATCH",
+            &format!("/projects/{p}"),
+            &olga,
+            json!({"name":"No"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    s.ok(
+        "PATCH",
+        &format!("/projects/{p}"),
+        &eddie,
+        json!({"name":"Shared 2"}),
+    )
+    .await;
+
+    // Owners of shared projects can't close their account; sole projects go with it.
+    let (status, body) = s
+        .call(
+            "DELETE",
+            "/me",
+            &eddie,
+            json!({"password":"a-long-test-password"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "owns_projects");
+    let (status, _) = s
+        .call(
+            "DELETE",
+            "/me",
+            &olga,
+            json!({"password":"wrong-password-x"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    s.ok(
+        "DELETE",
+        "/me",
+        &olga,
+        json!({"password":"a-long-test-password"}),
+    )
+    .await;
+    let (status, _) = s.call("GET", "/me", &olga, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = s
+        .call(
+            "POST",
+            "/auth/login",
+            "",
+            json!({"username":"olga","password":"a-long-test-password"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = s
+        .call(
+            "GET",
+            &format!("/projects/{alone}/items"),
+            &root,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE id=?")
+        .bind(&alone)
+        .fetch_one(&s.state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    let history = s
+        .ok("GET", &format!("/projects/{p}/events"), &eddie, Value::Null)
+        .await;
+    assert!(
+        history["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["author"] == "Deleted user")
+    );
+
+    // Deleting a project removes it and its files.
+    s.ok("DELETE", &format!("/projects/{p}"), &eddie, Value::Null)
+        .await;
+    let (status, _) = s
+        .call("GET", &format!("/projects/{p}/items"), &eddie, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Administrators turn accounts off and on; the server always keeps one active admin.
+    let sam_id = s.ok("GET", "/me", &sam, Value::Null).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let root_id = s.ok("GET", "/me", &root, Value::Null).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, _) = s
+        .call(
+            "PATCH",
+            &format!("/admin/users/{sam_id}"),
+            &sam,
+            json!({"disabled":true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    s.ok(
+        "PATCH",
+        &format!("/admin/users/{sam_id}"),
+        &root,
+        json!({"disabled":true}),
+    )
+    .await;
+    let (status, _) = s.call("GET", "/me", &sam, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = s
+        .call(
+            "POST",
+            "/auth/login",
+            "",
+            json!({"username":"sam","password":"a-long-test-password"}),
+        )
+        .await;
+    assert_eq!(body["code"], "account_disabled", "{status}");
+    s.ok(
+        "PATCH",
+        &format!("/admin/users/{sam_id}"),
+        &root,
+        json!({"disabled":false,"admin":true}),
+    )
+    .await;
+    let sam = s.login("sam").await;
+    let (status, body) = s
+        .call(
+            "PATCH",
+            &format!("/admin/users/{root_id}"),
+            &root,
+            json!({"admin":false}),
+        )
+        .await;
+    assert_eq!(body["code"], "own_account", "{status}");
+    s.ok(
+        "PATCH",
+        &format!("/admin/users/{root_id}"),
+        &sam,
+        json!({"admin":false}),
+    )
+    .await;
+    let (status, body) = s
+        .call(
+            "PATCH",
+            &format!("/admin/users/{sam_id}"),
+            &sam,
+            json!({"admin":false}),
+        )
+        .await;
+    assert_eq!(body["code"], "own_account", "{status}");
+    let users = s.ok("GET", "/admin/users", &sam, Value::Null).await;
+    assert!(
+        users
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|u| u["username"] != "olga")
+    );
+}
+
+#[tokio::test]
+async fn catalog_filters_by_tag_and_sorts_by_title() {
+    let s = server().await;
+    let root = s.login("root").await;
+    let p = s
+        .ok("POST", "/projects", &root, json!({"name":"Catalog"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (title, tags) in [
+        ("banana", json!(["fruit"])),
+        ("Apple", json!(["fruit", "red"])),
+        ("carrot", json!(["veg"])),
+    ] {
+        let mut n = note(title);
+        n["tags"] = tags;
+        s.ok("POST", &format!("/projects/{p}/items"), &root, n)
+            .await;
+    }
+    let titles = |page: &Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["title"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let fruit = s
+        .ok(
+            "GET",
+            &format!("/projects/{p}/items?tag=fruit&order=desc"),
+            &root,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(titles(&fruit), ["Apple", "banana"]);
+    // "red" must not match a tag that merely contains it.
+    let red = s
+        .ok(
+            "GET",
+            &format!("/projects/{p}/items?tag=re"),
+            &root,
+            Value::Null,
+        )
+        .await;
+    assert!(titles(&red).is_empty());
+    let first = s
+        .ok(
+            "GET",
+            &format!("/projects/{p}/items?sort=title&dir=asc&limit=2"),
+            &root,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(titles(&first), ["Apple", "banana"]);
+    assert_eq!(first["next_cursor"], 2);
+    let rest = s
+        .ok(
+            "GET",
+            &format!("/projects/{p}/items?sort=title&dir=asc&limit=2&cursor=2"),
+            &root,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(titles(&rest), ["carrot"]);
+    assert!(rest["next_cursor"].is_null());
+}

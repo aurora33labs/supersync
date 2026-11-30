@@ -1,0 +1,15 @@
+CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE members (project_id TEXT NOT NULL REFERENCES projects(id), user_id TEXT NOT NULL REFERENCES users(id), role TEXT NOT NULL CHECK(role IN ('owner','editor','reader')), PRIMARY KEY(project_id,user_id));
+CREATE TABLE tokens (hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), project_id TEXT REFERENCES projects(id), scope TEXT NOT NULL CHECK(scope IN ('session','read','write')), label TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE invites (hash TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id), role TEXT NOT NULL CHECK(role IN ('editor','reader')), expires_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE items (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, project_id TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL CHECK(kind IN ('file','note','paste','artifact')), head INTEGER NOT NULL, trashed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE revisions (item_id TEXT NOT NULL REFERENCES items(id), version INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT NOT NULL, author_id TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, origin TEXT, PRIMARY KEY(item_id,version));
+CREATE TABLE uploads (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), user_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, media_type TEXT NOT NULL, offset INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0, last_active INTEGER NOT NULL);
+CREATE TABLE attachments (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, version INTEGER NOT NULL, upload_id TEXT NOT NULL REFERENCES uploads(id), FOREIGN KEY(item_id,version) REFERENCES revisions(item_id,version));
+CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL REFERENCES projects(id), item_id TEXT, action TEXT NOT NULL, author_id TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
+CREATE TABLE idempotency (user_id TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(user_id,key));
+CREATE INDEX items_project ON items(project_id,seq);
+CREATE INDEX events_project ON events(project_id,seq);
+CREATE INDEX uploads_project ON uploads(project_id);
+CREATE TABLE reset_codes (hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL);

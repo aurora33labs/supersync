@@ -1,0 +1,165 @@
+/* Design tokens. Components only use these variables, so themes and instance accents stay consistent. */
+:root {
+  /* Neutrals */
+  --bg: #f4f4f5;
+  --surface: #ffffff;
+  --surface-2: #f1f1f1;
+  --surface-3: #e4e4e7;
+  --sidebar-bg: #ffffff;
+  --text: #09090b;
+  --muted: #4f5b6d;
+  --subtle: #5b6577;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+  /* Form controls need 3:1 against their background (WCAG 1.4.11). */
+  --input-border: #848ea0;
+  --overlay: rgb(9 9 11 / 0.55);
+
+  /* Brand: --accent fills (buttons, focus), --accent-fg is the text-safe shade. */
+  --accent: #dc2626;
+  --accent-hover: #b91c1c;
+  --accent-fg: #b91c1c;
+  --accent-soft: #fee2e2;
+  --accent-text: #f8fafc;
+  --ring: rgb(239 68 68 / 0.35);
+  /* Bright red for non-text marks (pins, HUD corners), or behind dark text. */
+  --highlight: #ef4444;
+  --highlight-text: #09090b;
+
+  /* Status (text shades meet 4.5:1 on their soft backgrounds) */
+  --danger: #b91c1c;
+  --danger-hover: #991b1b;
+  --danger-soft: #fef2f2;
+  --danger-text: #f8fafc;
+  --ok: #166534;
+  --ok-soft: #f0fdf4;
+  --warning: #92400e;
+  --warning-soft: #fff7ed;
+  --info: #0369a1;
+  --info-soft: #eff8ff;
+  --added: #e3f4e7;
+  --removed: #fdeaea;
+  --notice: var(--warning-soft);
+
+  /* Charts */
+  --chart-1: #ef4444;
+  --chart-2: #18181b;
+  --chart-3: #94a3b8;
+  --chart-4: #fca5a5;
+  --chart-5: #fee2e2;
+
+  /* Elevation */
+  --shadow-xs: 0 2px 10px 0 hsl(0 0% 0% / 0.05);
+  --shadow-sm: 0 2px 10px 0 hsl(0 0% 0% / 0.1), 0 1px 2px -1px hsl(0 0% 0% / 0.1);
+  --shadow: 0 2px 10px 0 hsl(0 0% 0% / 0.1), 0 4px 6px -1px hsl(0 0% 0% / 0.1);
+  --shadow-lg: 0 2px 10px 0 hsl(0 0% 0% / 0.1), 0 8px 10px -1px hsl(0 0% 0% / 0.1), 0 20px 40px -8px hsl(0 0% 0% / 0.18);
+
+  /* Shape: square corners; .cut adds the chamfered HUD corners (see cyber.css). */
+  --radius-xs: 0;
+  --radius-sm: 0;
+  --radius: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-full: 0;
+  --cut: 0.75rem;
+  --cut-sm: 0.5rem;
+
+  /* Spacing (4px grid, in rem so it follows the browser font size) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+
+  /* Type: 16px base; never below 12px (WCAG 1.4.4 needs rem, not px). */
+  --font: 'Chakra Petch', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Chakra Petch', ui-sans-serif, system-ui, sans-serif;
+  /* Long documents read better in a humanist face. */
+  --font-reading: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text-2xs: 0.75rem;
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-md: 1.125rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 1.875rem;
+  --text-3xl: 2.25rem;
+
+  /* Layers */
+  --z-sticky: 10;
+  --z-drawer: 30;
+  --z-overlay: 40;
+  --z-dialog: 50;
+  --z-toast: 60;
+  --z-tooltip: 70;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --fast: 120ms;
+  --normal: 180ms;
+
+  /* Layout */
+  --sidebar: 17.5rem;
+  --topbar: 3.75rem;
+  --content: 85rem;
+
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --bg: #050505;
+  --surface: #0a0a0a;
+  --surface-2: #1a1a1a;
+  --surface-3: #27272a;
+  --sidebar-bg: #050505;
+  --text: #fafafa;
+  --muted: #a1a1aa;
+  --subtle: #8b8b93;
+  --border: #27272a;
+  --border-strong: #3f3f46;
+  --input-border: #71717a;
+  --overlay: rgb(0 0 0 / 0.7);
+
+  /* Black on red, the Night City way: white on #ff1a1a would be 3.9:1. */
+  --accent: #ff1a1a;
+  --accent-hover: #ff4d4d;
+  --accent-fg: #ff5c5c;
+  --accent-soft: #2a0000;
+  --accent-text: #050505;
+  --ring: rgb(255 26 26 / 0.45);
+  --highlight: #ff1a1a;
+  --highlight-text: #050505;
+
+  --danger: #f87171;
+  --danger-hover: #fca5a5;
+  --danger-soft: rgb(248 113 113 / 0.12);
+  --danger-text: #050505;
+  --ok: #4ade80;
+  --ok-soft: rgb(74 222 128 / 0.12);
+  --warning: #fbbf24;
+  --warning-soft: rgb(251 191 36 / 0.12);
+  --info: #38bdf8;
+  --info-soft: rgb(56 189 248 / 0.12);
+  --added: #173a24;
+  --removed: #45201f;
+
+  --chart-1: #ff1a1a;
+  --chart-2: #ffffff;
+  --chart-3: #52525b;
+  --chart-4: #7f1d1d;
+  --chart-5: #3f3f46;
+
+  /* Neutral shadows: no neon glow. */
+  --shadow-xs: 0 1px 3px 0 hsl(0 0% 0% / 0.5);
+  --shadow-sm: 0 1px 3px 0 hsl(0 0% 0% / 0.6), 0 1px 2px -1px hsl(0 0% 0% / 0.6);
+  --shadow: 0 2px 10px 0 hsl(0 0% 0% / 0.6), 0 4px 6px -1px hsl(0 0% 0% / 0.5);
+  --shadow-lg: 0 2px 10px 0 hsl(0 0% 0% / 0.7), 0 20px 48px -8px hsl(0 0% 0% / 0.8);
+
+  color-scheme: dark;
+}
