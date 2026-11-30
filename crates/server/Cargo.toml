@@ -31,7 +31,7 @@ reqwest.workspace = true
 hmac = "0.12"
 sha1 = "0.10"
 data-encoding = "2"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 crc32fast = "1"
 [dev-dependencies]
