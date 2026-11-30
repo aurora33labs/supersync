@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SuperSync
+Comment=Archivos, notas y resultados de IA por proyecto
+Exec=supersync-desktop %u
+Icon=supersync
+Terminal=false
+Categories=Office;Network;
+MimeType=x-scheme-handler/supersync;

@@ -1,0 +1,84 @@
+# SuperSync with Docker Compose.
+#
+#   cp deploy/.env.example deploy/.env   # then edit it
+#   docker compose -f deploy/compose.yml --env-file deploy/.env up -d
+#
+# Add `--profile caddy` to get automatic HTTPS for SUPERSYNC_DOMAIN on ports 80/443.
+name: supersync
+services:
+  supersync:
+    image: ${SUPERSYNC_IMAGE:-ghcr.io/aurora33labs/supersync:latest}
+    # To build from source instead: docker compose -f deploy/compose.yml build
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    init: true
+    # Runs as the image's unprivileged user with a read-only root filesystem; only /data and
+    # scratch space are writable.
+    user: '10001:10001'
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/supersync/.cache
+    cap_drop: [ALL]
+    mem_limit: ${SUPERSYNC_MEMORY:-1g}
+    cpus: ${SUPERSYNC_CPUS:-2}
+    pids_limit: 256
+    stop_grace_period: 30s
+    ports:
+      # Loopback only: put a TLS proxy in front (the caddy profile below, or your own).
+      - '127.0.0.1:${SUPERSYNC_PORT:-8787}:8787'
+    environment:
+      SUPERSYNC_PUBLIC_URL: ${SUPERSYNC_PUBLIC_URL:?Set SUPERSYNC_PUBLIC_URL, e.g. https://files.example.com}
+      SUPERSYNC_TRUST_PROXY: 'true'
+      # Forwarded headers only from the bundled Caddy (or any proxy on the compose network).
+      SUPERSYNC_TRUSTED_PROXIES: ${SUPERSYNC_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
+      SUPERSYNC_STORAGE_BUDGET: ${SUPERSYNC_STORAGE_BUDGET:-auto}
+      SUPERSYNC_MAX_FILE_SIZE: ${SUPERSYNC_MAX_FILE_SIZE:-1GiB}
+      SUPERSYNC_ADMIN_USERNAME: ${SUPERSYNC_ADMIN_USERNAME:-}
+      SUPERSYNC_ADMIN_PASSWORD: ${SUPERSYNC_ADMIN_PASSWORD:-}
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      SUPERSYNC_BACKUP_INIT: ${SUPERSYNC_BACKUP_INIT:-false}
+      RUST_LOG: ${RUST_LOG:-supersync_server=info,tower_http=info}
+      # Optional: email, single sign-on and metrics (see docs/configuration.md).
+      SUPERSYNC_SMTP_URL: ${SUPERSYNC_SMTP_URL:-}
+      SUPERSYNC_SMTP_FROM: ${SUPERSYNC_SMTP_FROM:-}
+      SUPERSYNC_OIDC_ISSUER: ${SUPERSYNC_OIDC_ISSUER:-}
+      SUPERSYNC_OIDC_CLIENT_ID: ${SUPERSYNC_OIDC_CLIENT_ID:-}
+      SUPERSYNC_OIDC_CLIENT_SECRET: ${SUPERSYNC_OIDC_CLIENT_SECRET:-}
+      SUPERSYNC_OIDC_NAME: ${SUPERSYNC_OIDC_NAME:-single sign-on}
+      SUPERSYNC_OIDC_AUTO_CREATE: ${SUPERSYNC_OIDC_AUTO_CREATE:-false}
+      SUPERSYNC_OIDC_ALLOWED_DOMAINS: ${SUPERSYNC_OIDC_ALLOWED_DOMAINS:-}
+      SUPERSYNC_METRICS_TOKEN: ${SUPERSYNC_METRICS_TOKEN:-}
+    volumes:
+      - supersync-data:/data
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options: { max-size: '10m', max-file: '3' }
+
+  caddy:
+    image: caddy:2
+    profiles: [caddy]
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      SUPERSYNC_DOMAIN: ${SUPERSYNC_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [supersync]
+
+volumes:
+  supersync-data:
+  caddy-data:
+  caddy-config:

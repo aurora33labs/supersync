@@ -1,0 +1,61 @@
+# Operations
+
+## Health
+
+- `GET /health` — process is up, with the version.
+- `GET /ready` — the database answers (used by Docker and Railway health checks).
+- **Admin → Overview** shows the storage budget, free disk, pending uploads and the last backup.
+
+Logs include HTTP method, path and status — never request bodies, file contents or credentials.
+
+An hourly maintenance task removes uploads abandoned for seven days, expired sessions, tokens,
+invitations, reset codes and MCP tickets. Published versions are kept until an owner purges them
+from the trash.
+
+## Backups
+
+`supersync-server snapshot --out EMPTY_DIR` writes a consistent copy: `supersync.sqlite`
+(via `VACUUM INTO`), the referenced files under `blobs/`, and `manifest.json`. The scheduled
+backup (see [configuration](configuration.md#backups)) uploads that snapshot with restic and keeps
+7 daily, 4 weekly and 6 monthly copies.
+
+Snapshots contain user accounts and session hashes: treat them as private.
+
+## Restore
+
+1. Restore the chosen snapshot into a new folder:
+
+   ```bash
+   restic -r "$RESTIC_REPOSITORY" restore latest --target ./restored
+   ```
+
+2. Check it contains `manifest.json`, `supersync.sqlite` and `blobs/`.
+3. Start a test instance with that folder as `SUPERSYNC_DATA_DIR` on another port and check a few
+   projects, versions and downloads.
+4. For the real recovery, stop the service, keep a copy of the current data, put the restored files
+   in the data volume and start the same (or newer) SuperSync version.
+5. If the incident involved leaked credentials, revoke sessions and tokens afterwards.
+
+Pending uploads are not part of backups; interrupted uploads must be started again.
+
+## Updates
+
+Back up first, then deploy the new image. Migrations run on start and are additive. Check `/ready`
+and publish/download something. To roll back, deploy the previous image; if a migration already ran
+and the old version refuses to start, restore the backup taken before the update.
+
+## Accounts
+
+- **New account:** Admin → Users → Invite. The link (`/invite#…`) works once for seven days.
+- **Project access:** Project → Members → invite link (editor or reader), or add an existing user by
+  username. An invitation never lowers someone's role.
+- **Forgotten password:** Admin → Users → Reset password creates a one-hour link (`/reset#…`).
+  Using it signs out every session and revokes every token of that account.
+- **Agent tokens:** Settings → AI agents. 90 days; one project or all; read or
+  read/write. A token for all projects follows the user's current memberships.
+- **Remote MCP (`/mcp`):** requires `Authorization: Bearer`; the web cookie is not accepted. Upload
+  and download tickets are single-use, expire in one hour, travel in the `X-SuperSync-Ticket` header
+  and die with the token that issued them.
+
+Secrets in invitation and reset links live in the URL fragment, which browsers never send to the
+server. Storage is shared by all users; there are no per-user quotas yet.

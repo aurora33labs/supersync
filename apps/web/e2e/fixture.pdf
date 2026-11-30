@@ -1,0 +1,54 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Length 118 >>
+stream
+BT /F1 28 Tf 72 700 Td (Informe trimestral) Tj ET BT /F1 14 Tf 72 660 Td (SuperSync prueba de PDF pagina 1 de 3) Tj ET
+endstream
+endobj
+3 0 obj
+<< /Length 126 >>
+stream
+BT /F1 28 Tf 72 700 Td (Segunda pagina: resultados) Tj ET BT /F1 14 Tf 72 660 Td (SuperSync prueba de PDF pagina 2 de 3) Tj ET
+endstream
+endobj
+4 0 obj
+<< /Length 128 >>
+stream
+BT /F1 28 Tf 72 700 Td (Tercera pagina: conclusiones) Tj ET BT /F1 14 Tf 72 660 Td (SuperSync prueba de PDF pagina 3 de 3) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 8 0 R /MediaBox [0 0 612 792] /Contents 2 0 R /Resources << /Font << /F1 1 0 R >> >> >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 8 0 R /MediaBox [0 0 612 792] /Contents 3 0 R /Resources << /Font << /F1 1 0 R >> >> >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 8 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 1 0 R >> >> >>
+endobj
+8 0 obj
+<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R] /Count 3 >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 8 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000000248 00000 n 
+0000000425 00000 n 
+0000000604 00000 n 
+0000000730 00000 n 
+0000000856 00000 n 
+0000000982 00000 n 
+0000001051 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+1100
+%%EOF

@@ -1,0 +1,18 @@
+/target/
+/node_modules/
+**/node_modules/
+apps/desktop/dist/
+apps/web/dist/
+apps/web/public/pdfjs/
+.env
+*.sqlite*
+/data/
+**/gen/
+*.part
+.DS_Store
+
+.cache/
+.supersync-transfers/
+
+# Operator-specific deployment files (kept out of the public repo)
+deploy/private/

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/aurora33labs/supersync/security/advisories/new
+    about: Report vulnerabilities privately.
+  - name: Paid setup or maintenance
+    url: https://ko-fi.com/S6S41L37D7
+    about: We can deploy and maintain SuperSync for you.

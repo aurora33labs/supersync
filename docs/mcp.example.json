@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "supersync": {
+      "type": "http",
+      "url": "https://files.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer REPLACE_WITH_TOKEN_FROM_SETTINGS"
+      }
+    },
+    "supersync-local": {
+      "command": "supersync",
+      "args": ["mcp", "serve", "--root", "/ABSOLUTE/PATH/TO/OUTPUTS"],
+      "env": {
+        "SUPERSYNC_SERVER": "https://files.example.com",
+        "SUPERSYNC_TOKEN": "REPLACE_WITH_PROJECT_SCOPED_TOKEN",
+        "SUPERSYNC_STATE_DIR": "/ABSOLUTE/PATH/TO/TRANSFER-STATE"
+      }
+    }
+  }
+}
