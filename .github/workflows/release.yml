@@ -82,7 +82,7 @@ jobs:
             archive=supersync-${{ matrix.target }}.tar.gz
           fi
           shasum -a 256 "$archive" > "$archive.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cli-${{ matrix.target }}
           path: |

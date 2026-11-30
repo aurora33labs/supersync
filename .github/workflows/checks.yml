@@ -51,7 +51,7 @@ jobs:
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8799/ready && break; sleep 1; done
           cd apps/web && npm run e2e -- "$RUNNER_TEMP/server.log" http://127.0.0.1:8799 "$RUNNER_TEMP/shots"
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with: { name: e2e-screenshots, path: '${{ runner.temp }}/shots' }
 
   supply-chain:
