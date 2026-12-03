@@ -457,7 +457,10 @@ async fn zip_move_and_retag() {
         }
     };
     let mut archive = fetch(format!("/items/{item}/revisions/1/zip")).await;
-    let mut names: Vec<String> = archive.file_names().map(str::to_string).collect();
+    let mut names: Vec<String> = archive
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .collect();
     names.sort();
     assert_eq!(names, ["README.md", "photo (2).png", "photo.png"]);
     let mut photo = archive.by_name("photo.png").unwrap();
@@ -466,7 +469,10 @@ async fn zip_move_and_retag() {
     assert_eq!(data, vec![1; 1000]);
     drop(photo);
     let archive = fetch(format!("/projects/{a}/zip?items={item},{other}")).await;
-    let mut names: Vec<String> = archive.file_names().map(str::to_string).collect();
+    let mut names: Vec<String> = archive
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .collect();
     names.sort();
     assert_eq!(
         names,
