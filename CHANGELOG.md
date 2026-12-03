@@ -4,6 +4,12 @@ All notable changes are listed here. The project follows [semantic versioning](h
 
 ## [Unreleased]
 
+### Security
+- Dependency updates for published advisories: `lettre` 0.11.25 (SMTP command injection, STARTTLS
+  reply injection and several crashes), `rustls-webpki`/`webpki-roots` (distrusted certificate
+  authorities), `rmcp` 3.12 (unbounded buffering in the MCP transport), `tokio`, `url` and `cookie`.
+  Test-only: `zip` 9 and `vitest` 5. Dependabot now groups minor and major updates per ecosystem.
+
 ### Added
 - Every project has a workflow. New projects choose a template (Basic: Draft, In review, Approved,
   Final, Discarded — or Social media) when they are created (`POST /projects` takes `workflow`);
@@ -72,6 +78,9 @@ All notable changes are listed here. The project follows [semantic versioning](h
   in empty projects.
 
 ### Changed
+- Docs: a "Lost access" guide (every way to reset a password, including with no email and no other
+  administrator) and a step-by-step email setup with Resend. `supersync-server reset` now says
+  when no account has that name.
 - SuperSync is now open source under the GNU Affero General Public License v3.0
   (AGPL-3.0-or-later), replacing the PolyForm Shield License.
 - Night City look: red palette, square corners with chamfered HUD edges, corner brackets, `//`

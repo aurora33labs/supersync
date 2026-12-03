@@ -1,18 +1,26 @@
 version: 2
+# One pull request per ecosystem for minor/patch updates and one for major ones, so security fixes
+# arrive together and breaking upgrades can be reviewed on their own.
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly }
     groups:
       rust: { patterns: ['*'], update-types: [minor, patch] }
+      rust-major: { patterns: ['*'], update-types: [major] }
   - package-ecosystem: npm
     directory: /apps/web
     schedule: { interval: weekly }
     groups:
       web: { patterns: ['*'], update-types: [minor, patch] }
+      web-major: { patterns: ['*'], update-types: [major] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
+    groups:
+      actions: { patterns: ['*'] }
   - package-ecosystem: docker
     directory: /deploy
     schedule: { interval: monthly }
+    groups:
+      images: { patterns: ['*'] }
