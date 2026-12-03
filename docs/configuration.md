@@ -68,6 +68,40 @@ page and get notification digests. Links in emails use `SUPERSYNC_PUBLIC_URL`.
 
 Administration → Instance has a "Send test email" button.
 
+Without SMTP the "Forgot password?" link is hidden and only an administrator (or a shell on the
+server) can reset passwords; see [Lost access](operations.md#lost-access). Setting up email early is
+the easiest way to make sure nobody gets locked out.
+
+### Example: Resend
+
+Any SMTP provider works. With [Resend](https://resend.com), the SMTP password is an API key, so
+SMTP over TLS is as safe as their HTTP API:
+
+1. **Verify your domain:** Resend → Domains → Add domain. Add the DNS records it shows (a DKIM `TXT`
+   record, plus `MX` and `TXT` records on the `send` subdomain) and wait until it says *Verified*.
+   On Cloudflare, leave these records DNS-only (grey cloud). Unverified domains get rejected or land
+   in spam.
+2. **Create a narrow key:** API Keys → Create, with **Sending access** only, restricted to that
+   domain. A leaked key then can only send mail from it, not read or change your Resend account.
+3. **Set the variables** (the SMTP user is literally `resend`; keys only use letters, digits and
+   `_`, so nothing needs escaping):
+
+   ```env
+   SUPERSYNC_SMTP_URL=smtps://resend:re_xxxxxxxx@smtp.resend.com:465
+   SUPERSYNC_SMTP_FROM=SuperSync <no-reply@example.com>
+   ```
+
+4. **Restart the server** so it reads them (`docker compose up -d` recreates the container), then
+   use **Send test email**. If it times out, check that your host allows outgoing connections to
+   port 465; some providers block SMTP ports.
+5. **Ask everyone to confirm their address** in Settings → Account. Reset links only go to verified
+   addresses.
+
+Keep the key out of the repository and out of your shell history: put it in a `.env` file readable
+only by its owner (`chmod 600 .env`, edited with an editor rather than `echo … >> .env`), or in your
+platform's secret variables (Railway → Variables). In YAML, quote the sender:
+`SUPERSYNC_SMTP_FROM: "SuperSync <no-reply@example.com>"`.
+
 ## Single sign-on (optional)
 
 Any OpenID Connect provider works (Google, Microsoft Entra, Authentik, Keycloak, Okta…). Register

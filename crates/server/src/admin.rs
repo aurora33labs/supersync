@@ -26,8 +26,9 @@ pub async fn account_invite(s: &State) -> anyhow::Result<String> {
 pub async fn reset_code(s: &State, username: &str) -> anyhow::Result<String> {
     let user: String = sqlx::query_scalar("SELECT id FROM users WHERE username=?")
         .bind(username)
-        .fetch_one(&s.db)
-        .await?;
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no account named {username:?}"))?;
     let code = new_reset(s, &user)
         .await
         .map_err(|e| anyhow::anyhow!(e.2))?;

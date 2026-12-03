@@ -49,8 +49,7 @@ and the old version refuses to start, restore the backup taken before the update
 - **New account:** Admin → Users → Invite. The link (`/invite#…`) works once for seven days.
 - **Project access:** Project → Members → invite link (editor or reader), or add an existing user by
   username. An invitation never lowers someone's role.
-- **Forgotten password:** Admin → Users → Reset password creates a one-hour link (`/reset#…`).
-  Using it signs out every session and revokes every token of that account.
+- **Forgotten password:** see [Lost access](#lost-access).
 - **Agent tokens:** Settings → AI agents. 90 days; one project or all; read or
   read/write. A token for all projects follows the user's current memberships.
 - **Remote MCP (`/mcp`):** requires `Authorization: Bearer`; the web cookie is not accepted. Upload
@@ -59,3 +58,32 @@ and the old version refuses to start, restore the backup taken before the update
 
 Secrets in invitation and reset links live in the URL fragment, which browsers never send to the
 server. Storage is shared by all users; there are no per-user quotas yet.
+
+## Lost access
+
+Every way of resetting a password ends the same way: a one-hour link `/reset#CODE` where the person
+chooses a new password. Using it signs out every session of that account and revokes every agent
+token (reconnect Claude and other agents afterwards) and is recorded as `password_reset` in the
+audit log.
+
+| Situation | What to do |
+|---|---|
+| Email is set up and the account has a verified address | The person uses **Forgot password?** on the sign-in page. |
+| An administrator can still sign in | Admin → Users → ⋯ → **Reset password**, then send the link privately. |
+| Nobody can sign in (single admin, no email) | Create the code from a shell on the server, below. |
+
+From a shell on the server, inside the container:
+
+```sh
+# Docker Compose (service name from deploy/compose.yml)
+docker compose exec supersync supersync-server reset USERNAME
+# Plain docker
+docker exec -it CONTAINER supersync-server reset USERNAME
+```
+
+It prints a code; open `https://YOUR-SERVER/reset#CODE` within an hour. The code is the secret:
+don't paste it into chats or tickets, and run the command again if it expires.
+
+Two-step verification recovery codes (Settings → Security) only replace the authenticator; they
+don't reset a password. To avoid needing the server shell at all, set up [email](configuration.md#email-optional)
+and keep a second administrator account for emergencies.
