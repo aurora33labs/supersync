@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:24-bookworm-slim AS web
+FROM node:25-bookworm-slim AS web
 WORKDIR /web
 COPY apps/web/package.json apps/web/package-lock.json ./
 COPY apps/web/vendor ./vendor
@@ -7,7 +7,7 @@ RUN npm ci
 COPY apps/web ./
 RUN npm run build
 
-FROM rust:1.96-bookworm AS builder
+FROM rust:1.99-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
