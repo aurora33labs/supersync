@@ -2,7 +2,7 @@ use super::guard::{self, ClientIp};
 use super::*;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
-    extract::{FromRequestParts, Path, State as ExtractState},
+    extract::{FromRequestParts, Path, Query, State as ExtractState},
     http::{HeaderMap, Method, header, request::Parts},
 };
 use sqlx::Row;
@@ -153,6 +153,93 @@ impl Caller {
         }
         Ok(())
     }
+}
+/// Changes someone's username. Records keep pointing at the account by id; only `@mentions`
+/// written before keep the old name as text.
+pub(crate) async fn rename_user(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    user: &str,
+    username: &str,
+    by: &str,
+) -> Result<()> {
+    validate_username(username)?;
+    let old: String = sqlx::query_scalar("SELECT username FROM users WHERE id=?")
+        .bind(user)
+        .fetch_one(&mut **tx)
+        .await?;
+    if old == username {
+        return Ok(());
+    }
+    let taken: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE lower(username)=lower(?) AND id!=?")
+            .bind(username)
+            .bind(user)
+            .fetch_one(&mut **tx)
+            .await?;
+    if taken > 0 {
+        return Err(Error::conflict("That username is taken").code("username_taken"));
+    }
+    sqlx::query("UPDATE users SET username=? WHERE id=?")
+        .bind(username)
+        .bind(user)
+        .execute(&mut **tx)
+        .await?;
+    super::audit::record(
+        &mut **tx,
+        Some(by),
+        "username_changed",
+        Some(user),
+        None,
+        Some(format!("{old} → {username}")),
+    )
+    .await?;
+    Ok(())
+}
+#[derive(Deserialize)]
+pub struct UserQuery {
+    pub q: String,
+}
+/// `GET /api/v1/users?q=`: people on this server whose username or name matches, to pick
+/// whom to add to a project. Never shows email addresses.
+pub async fn search_users(
+    ExtractState(s): ExtractState<State>,
+    caller: Caller,
+    Query(input): Query<UserQuery>,
+) -> Result<Json<Vec<serde_json::Value>>> {
+    caller.human()?;
+    s.limits
+        .hit(format!("user-search:{}", caller.user), 120, 60)?;
+    let q = input.q.trim().to_lowercase();
+    if q.is_empty() || q.len() > 64 {
+        return Ok(Json(vec![]));
+    }
+    let like = format!(
+        "%{}%",
+        q.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let rows = sqlx::query(
+        "SELECT id,username,display_name FROM users
+         WHERE disabled=0 AND password_hash!='!' AND (lower(username) LIKE ?1 ESCAPE '\\' OR lower(display_name) LIKE ?1 ESCAPE '\\')
+         ORDER BY lower(username)=?2 DESC, lower(username) LIKE ?3 ESCAPE '\\' DESC, lower(username) LIMIT 10",
+    )
+    .bind(&like)
+    .bind(&q)
+    .bind(format!("{}%", &like[1..]))
+    .fetch_all(&s.db)
+    .await?;
+    Ok(Json(
+        rows.iter()
+            .map(|r| {
+                serde_json::json!({
+                    "id": r.get::<String, _>("id"),
+                    "username": r.get::<String, _>("username"),
+                    "display_name": r.get::<String, _>("display_name"),
+                })
+            })
+            .collect(),
+    ))
 }
 pub fn validate_username(username: &str) -> Result<()> {
     if !(3..=64).contains(&username.len())
@@ -571,18 +658,19 @@ pub async fn me(
     ExtractState(s): ExtractState<State>,
     caller: Caller,
 ) -> Result<Json<serde_json::Value>> {
-    let r = sqlx::query("SELECT display_name,email,email_verified,notify_email,totp_secret IS NOT NULL AS totp,(SELECT count(*) FROM identities WHERE user_id=users.id) AS identities FROM users WHERE id=?")
+    let r = sqlx::query("SELECT username,display_name,email,email_verified,pending_email,notify_email,totp_secret IS NOT NULL AS totp,(SELECT count(*) FROM identities WHERE user_id=users.id) AS identities FROM users WHERE id=?")
         .bind(&caller.user)
         .fetch_one(&s.db)
         .await?;
     Ok(Json(serde_json::json!({
         "id": caller.user,
-        "username": caller.username,
+        "username": r.get::<String, _>("username"),
         "display_name": r.get::<String, _>("display_name"),
         "admin": caller.admin,
         "scope": caller.scope,
         "email": r.get::<Option<String>, _>("email"),
         "email_verified": r.get::<i64, _>("email_verified") != 0,
+        "pending_email": r.get::<Option<String>, _>("pending_email"),
         "notify_email": r.get::<i64, _>("notify_email") != 0,
         "totp": r.get::<i64, _>("totp") != 0,
         "identities": r.get::<i64, _>("identities"),
@@ -591,16 +679,22 @@ pub async fn me(
 #[derive(Deserialize)]
 pub struct Profile {
     pub display_name: Option<String>,
+    pub username: Option<String>,
     /// Email digests of notifications (needs a verified address).
     pub notify_email: Option<bool>,
 }
-/// People choose how others see them; the username stays fixed.
+/// People choose how others see them and the name they sign in with.
 pub async fn update_me(
     ExtractState(s): ExtractState<State>,
     caller: Caller,
     Json(input): Json<Profile>,
 ) -> Result<Json<serde_json::Value>> {
     caller.human()?;
+    if let Some(username) = &input.username {
+        let mut tx = s.db.begin().await?;
+        rename_user(&mut tx, &caller.user, username.trim(), &caller.user).await?;
+        tx.commit().await?;
+    }
     if let Some(name) = &input.display_name {
         let name = name.trim();
         text(name, 200, "Name")?;

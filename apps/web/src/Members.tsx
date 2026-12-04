@@ -1,12 +1,12 @@
 import { Link2, Trash2, UserPlus, Users } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { ApiError, api } from './api';
 import { useApp } from './context';
 import { fromSeconds } from './format';
 import { errorText, t } from './i18n';
 import { paths, secretLink } from './router';
 import { toast } from './store';
-import type { Member, Project, TokenResult } from './types';
+import type { Member, Project, TokenResult, UserMatch } from './types';
 import { Avatar, Button, ConfirmDialog, CopyField, EmptyState, ErrorState, Field, IconButton, PageHeader, Skeleton } from './ui';
 
 type Role = 'editor' | 'reader';
@@ -84,7 +84,7 @@ export function Members({ project }: { project: Project }) {
         {owner && (
           <div className="stack">
             <InvitePanel project={project} />
-            <AddExisting project={project} onAdded={load} />
+            <AddExisting project={project} members={members ?? []} onAdded={load} />
           </div>
         )}
       </div>
@@ -177,7 +177,96 @@ function InvitePanel({ project }: { project: Project }) {
   );
 }
 
-function AddExisting({ project, onAdded }: { project: Project; onAdded: () => void }) {
+/** Username field that suggests people on the server as you type their username or name. */
+function PersonPicker({ id, value, onChange, exclude }: { id: string; value: string; onChange: (username: string) => void; exclude: string[] }) {
+  const [matches, setMatches] = useState<UserMatch[]>([]);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const list = useId();
+  const query = value.trim().replace(/^@/, '');
+  useEffect(() => {
+    if (!query) return setMatches([]);
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      api
+        .searchUsers(query, abort.signal)
+        .then((found) => {
+          setMatches(found.filter((u) => !exclude.includes(u.username)));
+          setActive(0);
+        })
+        .catch(() => {});
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [query, exclude]);
+  const shown = open && matches.length > 0 && !(matches.length === 1 && matches[0].username === query);
+  const pick = (u: UserMatch) => {
+    onChange(u.username);
+    setOpen(false);
+  };
+  return (
+    <div className="combobox">
+      <input
+        id={id}
+        className="input"
+        role="combobox"
+        aria-expanded={shown}
+        aria-controls={list}
+        aria-autocomplete="list"
+        aria-activedescendant={shown ? `${list}-${active}` : undefined}
+        placeholder={t('members.usernamePlaceholder')}
+        autoCapitalize="none"
+        autoComplete="off"
+        spellCheck={false}
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 120)}
+        onKeyDown={(e) => {
+          if (!shown) return;
+          if (e.key === 'ArrowDown') setActive((a) => (a + 1) % matches.length);
+          else if (e.key === 'ArrowUp') setActive((a) => (a - 1 + matches.length) % matches.length);
+          else if (e.key === 'Enter') pick(matches[active]);
+          else if (e.key === 'Escape') setOpen(false);
+          else return;
+          e.preventDefault();
+        }}
+        required
+      />
+      {shown && (
+        <ul className="combobox-list" id={list} role="listbox" aria-label={t('members.suggestions')}>
+          {matches.map((u, i) => (
+            <li
+              key={u.id}
+              id={`${list}-${i}`}
+              role="option"
+              aria-selected={i === active}
+              className={i === active ? 'active' : ''}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pick(u);
+              }}
+              onMouseEnter={() => setActive(i)}
+            >
+              <Avatar id={u.id} name={u.display_name || u.username} round size={24} />
+              <span className="truncate">
+                <strong>{u.display_name || u.username}</strong> <span className="muted">@{u.username}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function AddExisting({ project, members, onAdded }: { project: Project; members: Member[]; onAdded: () => void }) {
+  const exclude = useMemo(() => members.map((m) => m.username), [members]);
   const [username, setUsername] = useState('');
   const [role, setRole] = useState<Role>('editor');
   const [busy, setBusy] = useState(false);
@@ -185,8 +274,8 @@ function AddExisting({ project, onAdded }: { project: Project; onAdded: () => vo
     e.preventDefault();
     setBusy(true);
     try {
-      await api.setMember(project.id, username.trim(), role);
-      toast(t('members.added', { name: username.trim(), role: t(`role.${role}`).toLowerCase() }));
+      await api.setMember(project.id, username.trim().replace(/^@/, ''), role);
+      toast(t('members.added', { name: username.trim().replace(/^@/, ''), role: t(`role.${role}`).toLowerCase() }));
       setUsername('');
       onAdded();
     } catch (err) {
@@ -207,7 +296,7 @@ function AddExisting({ project, onAdded }: { project: Project; onAdded: () => vo
       </div>
       <div className="card-body">
         <Field label={t('auth.username')}>
-          {(id) => <input id={id} className="input" placeholder={t('members.usernamePlaceholder')} autoCapitalize="none" value={username} onChange={(e) => setUsername(e.target.value)} required />}
+          {(id) => <PersonPicker id={id} value={username} onChange={setUsername} exclude={exclude} />}
         </Field>
         <div className="row">
           <select className="select" style={{ flex: 1 }} aria-label={t('members.role')} value={role} onChange={(e) => setRole(e.target.value as Role)}>

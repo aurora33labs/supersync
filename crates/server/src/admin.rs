@@ -65,7 +65,7 @@ pub async fn users(
     caller: Caller,
 ) -> Result<Json<Vec<serde_json::Value>>> {
     require_admin(&caller)?;
-    let rows = sqlx::query("SELECT u.id,u.username,u.display_name,u.admin,u.disabled,u.created_at,(SELECT count(*) FROM members m WHERE m.user_id=u.id) AS projects,(SELECT max(t.last_used_at) FROM tokens t WHERE t.user_id=u.id) AS last_seen,u.totp_secret IS NOT NULL AS totp FROM users u WHERE u.password_hash!='!' ORDER BY u.username")
+    let rows = sqlx::query("SELECT u.id,u.username,u.display_name,u.admin,u.disabled,u.created_at,(SELECT count(*) FROM members m WHERE m.user_id=u.id) AS projects,(SELECT max(t.last_used_at) FROM tokens t WHERE t.user_id=u.id) AS last_seen,u.totp_secret IS NOT NULL AS totp,u.email,u.email_verified FROM users u WHERE u.password_hash!='!' ORDER BY u.username")
         .fetch_all(&s.db)
         .await?;
     Ok(Json(
@@ -81,6 +81,8 @@ pub async fn users(
                     "projects": r.get::<i64, _>("projects"),
                     "last_seen": r.get::<Option<i64>, _>("last_seen"),
                     "totp": r.get::<i64, _>("totp") != 0,
+                    "email": r.get::<Option<String>, _>("email"),
+                    "email_verified": r.get::<i64, _>("email_verified") != 0,
                 })
             })
             .collect(),
@@ -160,6 +162,10 @@ pub struct UserUpdate {
     pub admin: Option<bool>,
     /// `false` turns off two-step sign-in for someone who lost their phone and recovery codes.
     pub two_factor: Option<bool>,
+    pub display_name: Option<String>,
+    pub username: Option<String>,
+    /// Replaces the address (unverified until its owner confirms it); empty removes it.
+    pub email: Option<String>,
 }
 /// Turns an account off or on, or makes it an administrator. Disabling signs it out everywhere.
 pub async fn update_user(
@@ -202,6 +208,35 @@ pub async fn update_user(
             .execute(&mut *tx)
             .await?;
     }
+    if let Some(name) = &input.display_name {
+        let name = name.trim();
+        text(name, 200, "Name")?;
+        sqlx::query("UPDATE users SET display_name=? WHERE id=?")
+            .bind(name)
+            .bind(&user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(username) = &input.username {
+        super::auth::rename_user(&mut tx, &user, username.trim(), &caller.user).await?;
+    }
+    if let Some(email) = &input.email {
+        let email = email.trim();
+        if !email.is_empty() && !super::mail::valid_address(email) {
+            return Err(Error::bad("That is not a valid email address").code("invalid_email"));
+        }
+        sqlx::query(
+            "UPDATE users SET email=nullif(?,''),email_verified=0,pending_email=NULL WHERE id=?",
+        )
+        .bind(email)
+        .bind(&user)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM email_codes WHERE user_id=?")
+            .bind(&user)
+            .execute(&mut *tx)
+            .await?;
+    }
     if input.two_factor == Some(false) {
         sqlx::query(
             "UPDATE users SET totp_secret=NULL,totp_pending=NULL,totp_last_step=NULL WHERE id=?",
@@ -220,6 +255,9 @@ pub async fn update_user(
             .map(|d| if d { "disabled" } else { "enabled" }),
         input.admin.map(|a| if a { "admin" } else { "not admin" }),
         (input.two_factor == Some(false)).then_some("two-step sign-in off"),
+        input.display_name.is_some().then_some("name"),
+        input.username.is_some().then_some("username"),
+        input.email.is_some().then_some("email"),
     ]
     .into_iter()
     .flatten()

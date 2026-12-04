@@ -844,3 +844,107 @@ async fn projects_get_a_colour_an_icon_and_a_cover() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn find_people_by_name_and_rename_accounts() {
+    let s = server().await;
+    let olga = s.account("olga").await;
+    let samuel = s.account("samuel").await;
+    s.account("sam_k").await;
+    let root = s.login("root").await;
+    s.ok(
+        "PATCH",
+        "/me",
+        &samuel,
+        json!({"display_name":"Samuel Ortega"}),
+    )
+    .await;
+
+    // Everyone on the server can be found by username or name; emails never show.
+    let found = s.ok("GET", "/users?q=sam", &olga, Value::Null).await;
+    let names: Vec<&str> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["username"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["sam_k", "samuel"], "{found}");
+    assert!(found[0].get("email").is_none());
+    let by_name = s.ok("GET", "/users?q=ortega", &olga, Value::Null).await;
+    assert_eq!(by_name[0]["username"], "samuel");
+    let literal = s.ok("GET", "/users?q=_", &olga, Value::Null).await;
+    assert_eq!(
+        literal.as_array().unwrap().len(),
+        1,
+        "_ is not a wildcard: {literal}"
+    );
+    let agent = s.token(&olga, None, "read").await;
+    let (status, _) = s.call("GET", "/users?q=sam", &agent, Value::Null).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "people only");
+
+    // Owners add anyone, without sharing a project first.
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Launch"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.ok(
+        "PUT",
+        &format!("/projects/{p}/members"),
+        &olga,
+        json!({"username":"samuel","role":"editor"}),
+    )
+    .await;
+
+    // Renaming yourself keeps memberships; taken names are refused, ignoring case.
+    let (status, body) = s
+        .call("PATCH", "/me", &samuel, json!({"username":"OLGA"}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, _) = s
+        .call("PATCH", "/me", &samuel, json!({"username":"a b"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let me = s
+        .ok("PATCH", "/me", &samuel, json!({"username":"sortega"}))
+        .await;
+    assert_eq!(me["username"], "sortega");
+    let members = s
+        .ok("GET", &format!("/projects/{p}/members"), &olga, Value::Null)
+        .await;
+    assert!(members.to_string().contains("sortega"), "{members}");
+    s.login_as("sortega", "a-long-test-password").await;
+
+    // An administrator edits someone else's name, username and email.
+    let users = s.ok("GET", "/admin/users", &root, Value::Null).await;
+    let id = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "sam_k")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.ok(
+        "PATCH",
+        &format!("/admin/users/{id}"),
+        &root,
+        json!({"display_name":"Sam K.","username":"samk","email":"samk@example.com"}),
+    )
+    .await;
+    let users = s.ok("GET", "/admin/users", &root, Value::Null).await;
+    let sam = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["id"] == id)
+        .unwrap();
+    assert_eq!(sam["username"], "samk");
+    assert_eq!(sam["display_name"], "Sam K.");
+    assert_eq!(sam["email"], "samk@example.com");
+    assert_eq!(sam["email_verified"], false);
+    let log = s.ok("GET", "/admin/audit", &root, Value::Null).await;
+    assert!(log.to_string().contains("username_changed"), "{log}");
+}

@@ -28,7 +28,7 @@ fn off() -> Error {
         "This server does not send email; ask an administrator to set up SMTP".into(),
     )
 }
-fn valid_address(email: &str) -> bool {
+pub(crate) fn valid_address(email: &str) -> bool {
     email.len() <= 254 && email.parse::<lettre::Address>().is_ok()
 }
 /// Links in emails need to know where people reach the server.
@@ -95,7 +95,8 @@ pub(crate) async fn send(s: &State, to: &str, subject: &str, text: String) -> Re
 pub struct EmailInput {
     pub email: Option<String>,
 }
-/// `POST /api/v1/me/email`: sets (or clears) your address and emails a link to verify it.
+/// `POST /api/v1/me/email`: sets (or clears) your address and emails a link to verify it. A
+/// verified address is only replaced once the new one is verified.
 pub async fn set_email(
     ExtractState(s): ExtractState<State>,
     ip: ClientIp,
@@ -109,7 +110,7 @@ pub async fn set_email(
         .map(str::trim)
         .filter(|e| !e.is_empty());
     let Some(email) = email else {
-        sqlx::query("UPDATE users SET email=NULL,email_verified=0 WHERE id=?")
+        sqlx::query("UPDATE users SET email=NULL,email_verified=0,pending_email=NULL WHERE id=?")
             .bind(&caller.user)
             .execute(&s.db)
             .await?;
@@ -133,7 +134,21 @@ pub async fn set_email(
     guard::code_attempt(&s, &ip, "email")?;
     let code = secret();
     let url = link(&s, &format!("/verify#{code}"))?;
-    sqlx::query("UPDATE users SET email=?,email_verified=0 WHERE id=?")
+    let (current, verified): (Option<String>, bool) =
+        sqlx::query_as("SELECT email,email_verified FROM users WHERE id=?")
+            .bind(&caller.user)
+            .fetch_one(&s.db)
+            .await?;
+    if verified && current.as_deref() == Some(email) {
+        cancel(&s, &caller.user).await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let sql = if verified && current.is_some() {
+        "UPDATE users SET pending_email=? WHERE id=?"
+    } else {
+        "UPDATE users SET email=?,email_verified=0,pending_email=NULL WHERE id=?"
+    };
+    sqlx::query(sql)
         .bind(email)
         .bind(&caller.user)
         .execute(&s.db)
@@ -169,7 +184,7 @@ pub async fn set_email(
     super::audit::note(
         &s,
         Some(&caller.user),
-        "email_changed",
+        "email_change_requested",
         Some(&caller.user),
         Some(&ip),
         Some(email.to_string()),
@@ -196,12 +211,87 @@ pub async fn verify_email(
     .fetch_optional(&s.db)
     .await?
     .ok_or_else(|| Error::bad("The link is invalid or expired").code("invalid_code"))?;
-    sqlx::query("UPDATE users SET email_verified=1 WHERE id=? AND email=?")
-        .bind(r.get::<String, _>("user_id"))
-        .bind(r.get::<String, _>("email"))
+    let (user, email): (String, String) = (r.get("user_id"), r.get("email"));
+    // A change of address: the new one takes over and the old one hears about it.
+    let mut tx = s.db.begin().await?;
+    let (old, pending): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT email,pending_email FROM users WHERE id=?")
+            .bind(&user)
+            .fetch_one(&mut *tx)
+            .await?;
+    let previous = if pending.as_deref() == Some(email.as_str()) {
+        sqlx::query(
+            "UPDATE users SET email=pending_email,email_verified=1,pending_email=NULL WHERE id=?",
+        )
+        .bind(&user)
+        .execute(&mut *tx)
+        .await?;
+        Some(old)
+    } else {
+        None
+    };
+    tx.commit().await?;
+    match previous {
+        Some(old) => {
+            super::audit::note(
+                &s,
+                Some(&user),
+                "email_changed",
+                Some(&user),
+                Some(&ip),
+                Some(email.clone()),
+            )
+            .await;
+            if let Some(old) = old.filter(|o| *o != email) {
+                let name = instance_name(&s).await;
+                let (subject, text) = if spanish(&s).await {
+                    (
+                        format!("Tu email en {name} cambió"),
+                        format!(
+                            "Hola:\n\nTu cuenta de {name} ahora usa {email}; esta dirección ya no recibirá avisos ni enlaces para restablecer la contraseña.\n\nSi no fuiste tú, pide a un administrador que revise tu cuenta.\n"
+                        ),
+                    )
+                } else {
+                    (
+                        format!("Your email for {name} changed"),
+                        format!(
+                            "Hi,\n\nYour {name} account now uses {email}; this address will no longer get notices or password reset links.\n\nIf this wasn't you, ask an administrator to check your account.\n"
+                        ),
+                    )
+                };
+                // Best effort: `send` already logs a failure, and the change stands either way.
+                let _ = send(&s, &old, &subject, text).await;
+            }
+        }
+        None => {
+            sqlx::query("UPDATE users SET email_verified=1 WHERE id=? AND email=?")
+                .bind(&user)
+                .bind(&email)
+                .execute(&s.db)
+                .await?;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+/// `DELETE /api/v1/me/email`: drops an address change that was not verified yet.
+pub async fn cancel_email(
+    ExtractState(s): ExtractState<State>,
+    caller: Caller,
+) -> Result<StatusCode> {
+    caller.human()?;
+    cancel(&s, &caller.user).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn cancel(s: &State, user: &str) -> Result<()> {
+    sqlx::query("UPDATE users SET pending_email=NULL WHERE id=?")
+        .bind(user)
         .execute(&s.db)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    sqlx::query("DELETE FROM email_codes WHERE user_id=?")
+        .bind(user)
+        .execute(&s.db)
+        .await?;
+    Ok(())
 }
 #[derive(Deserialize)]
 pub struct Forgot {

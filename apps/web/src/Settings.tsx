@@ -72,12 +72,17 @@ export function Settings() {
 function ProfileCard() {
   const { me, reloadMe } = useApp();
   const [name, setName] = useState(me.display_name);
+  const [username, setUsername] = useState(me.username);
   const [busy, setBusy] = useState(false);
+  const changed = name.trim() !== me.display_name || username.trim() !== me.username;
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
-      await api.updateMe(name.trim());
+      await api.updateMe({
+        display_name: name.trim() !== me.display_name ? name.trim() : undefined,
+        username: username.trim() !== me.username ? username.trim() : undefined,
+      });
       await reloadMe();
       toast(t('settings.profileSaved'));
     } catch (err) {
@@ -102,12 +107,14 @@ function ProfileCard() {
         <Field label={t('auth.displayName')} hint={t('settings.displayNameHint')}>
           {(id) => <input id={id} className="input" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} required />}
         </Field>
-        <Field label={t('auth.username')} hint={t('settings.usernameFixed')}>
-          {(id) => <input id={id} className="input" value={me.username} disabled />}
+        <Field label={t('auth.username')} hint={t('settings.usernameHint')}>
+          {(id) => (
+            <input id={id} className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="none" autoComplete="username" spellCheck={false} pattern="[A-Za-z0-9_\-]{3,64}" maxLength={64} required />
+          )}
         </Field>
       </div>
       <div className="card-footer">
-        <Button type="submit" variant="primary" loading={busy} disabled={!name.trim() || name.trim() === me.display_name}>
+        <Button type="submit" variant="primary" loading={busy} disabled={!name.trim() || !username.trim() || !changed}>
           {t('common.save')}
         </Button>
       </div>

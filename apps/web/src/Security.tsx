@@ -7,7 +7,7 @@ import { errorText, has, t } from './i18n';
 import { useLocation } from './router';
 import { toast } from './store';
 import type { AuditEntry, Identity } from './types';
-import { Button, ConfirmDialog, CopyField, Dialog, Field, PasswordInput, Skeleton } from './ui';
+import { Button, Callout, ConfirmDialog, CopyField, Dialog, Field, PasswordInput, Skeleton } from './ui';
 
 /** Email address (with verification) and whether notifications arrive by email. */
 export function EmailCard() {
@@ -23,6 +23,7 @@ export function EmailCard() {
       await api.setEmail(email.trim() || null);
       await reloadMe();
       toast(email.trim() ? t('email.sent', { email: email.trim() }) : t('email.removed'));
+      if (email.trim() && me.email_verified) setEmail(me.email ?? '');
     } catch (err) {
       toast(errorText(err), 'error');
     } finally {
@@ -54,6 +55,21 @@ export function EmailCard() {
         >
           {(id) => <input id={id} className="input" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={254} />}
         </Field>
+        {me.pending_email && (
+          <Callout tone="warning">
+            <div className="stack-sm">
+              <span>{t('email.pending', { email: me.pending_email })}</span>
+              <span className="row">
+                <Button size="sm" onClick={() => api.setEmail(me.pending_email).then(() => toast(t('email.sent', { email: me.pending_email! })), (e) => toast(errorText(e), 'error'))}>
+                  {t('email.resend')}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => api.cancelEmail().then(reloadMe, (e) => toast(errorText(e), 'error'))}>
+                  {t('email.cancelChange')}
+                </Button>
+              </span>
+            </div>
+          </Callout>
+        )}
         <label className="checkbox">
           <input type="checkbox" checked={me.notify_email} disabled={!me.email_verified} onChange={(e) => toggle(e.target.checked)} />
           <span>

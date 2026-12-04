@@ -498,6 +498,10 @@
                   },
                   "notify_email": {
                     "type": "boolean"
+                  },
+                  "username": {
+                    "type": "string",
+                    "description": "New username (3–64 letters, numbers, - or _); 409 username_taken if someone has it"
                   }
                 }
               }
@@ -5631,6 +5635,16 @@
                   "two_factor": {
                     "type": "boolean",
                     "description": "false turns off two-step sign-in for someone locked out"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "username": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string",
+                    "description": "Replaces the address, unverified; empty removes it"
                   }
                 }
               }
@@ -9603,7 +9617,7 @@
     },
     "/me/email": {
       "post": {
-        "summary": "Set (or clear with null) your email address; a verification link is emailed",
+        "summary": "Set (or clear with null) your email address; a verification link is emailed. A verified address stays in use until the new one is verified (shown as pending_email).",
         "requestBody": {
           "required": true,
           "content": {
@@ -9695,6 +9709,14 @@
                 }
               }
             }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Cancel an email change that has not been verified yet",
+        "responses": {
+          "204": {
+            "description": "Cancelled"
           }
         }
       }
@@ -11708,6 +11730,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/users": {
+      "get": {
+        "summary": "Find people on this server by username or display name, to add them to a project (signed in). Up to 10; emails are never included.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "username": {
+                        "type": "string"
+                      },
+                      "display_name": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }

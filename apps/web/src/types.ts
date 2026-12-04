@@ -12,6 +12,8 @@ export interface Me {
   scope: string;
   email: string | null;
   email_verified: boolean;
+  /** A new address waiting for its owner to open the link sent to it. */
+  pending_email: string | null;
   notify_email: boolean;
   /** Two-step sign-in is on. */
   totp: boolean;
@@ -159,6 +161,11 @@ export interface InviteInfo {
   role: 'editor' | 'reader';
   expires_at: number;
 }
+export interface UserMatch {
+  id: string;
+  username: string;
+  display_name: string;
+}
 export interface Member {
   id: string;
   username: string;
@@ -187,6 +194,8 @@ export interface AdminUser {
   projects: number;
   last_seen: number | null;
   totp: boolean;
+  email: string | null;
+  email_verified: boolean;
 }
 export interface ServerStatus {
   reserved_bytes: number;
