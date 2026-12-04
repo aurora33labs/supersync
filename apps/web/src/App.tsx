@@ -40,7 +40,8 @@ import { pinned, prefs, toast } from './store';
 import { TemplatePicker, type TemplateKey } from './Workflow';
 import { setTheme, themePreference, type ThemePreference } from './theme';
 import type { Instance, Me, Project } from './types';
-import { Avatar, Button, CenterSpinner, ConfirmDialog, Dialog, ErrorState, Field, IconButton, KofiButton, Menu, Toaster, TooltipProvider } from './ui';
+import { Avatar, Button, CenterSpinner, ConfirmDialog, Dialog, ErrorState, Field, IconButton, KofiButton, Menu, PageHeader, Toaster, TooltipProvider } from './ui';
+import { ProjectAvatar, ProjectBanner } from './ui/projectIcons';
 
 /** Tells people when the connection drops, so failed saves aren't a surprise. */
 function OfflineBanner() {
@@ -149,10 +150,6 @@ function Shell({ me, instance, setInstance, reloadMe, onLogout }: { me: Me; inst
   const projectId = 'project' in route ? route.project : undefined;
   const project = projects?.find((p) => p.id === projectId);
 
-  // Land on the first project so the catalog is one click away.
-  useEffect(() => {
-    if (route.name === 'home' && projects?.length) navigate(paths.catalog((projects.find((p) => pins.includes(p.id)) ?? projects[0]).id), true);
-  }, [route.name, projects, pins]);
   useEffect(() => setMenuOpen(false), [path]);
 
   // Global shortcuts: Ctrl/⌘+K palette, "?" help, "[" sidebar.
@@ -312,7 +309,7 @@ export function LogoMark({ large }: { large?: boolean }) {
 function ProjectLink({ project, active }: { project: Project; active: boolean }) {
   return (
     <Link to={paths.catalog(project.id)} className={`nav-link ${active ? 'active' : ''}`} title={project.name} aria-current={active ? 'page' : undefined}>
-      <Avatar id={project.id} name={project.name} />
+      <ProjectAvatar project={project} />
       <span className="label">{project.name}</span>
       {project.role !== 'owner' && <span className="meta">{t(`role.${project.role}`)}</span>}
     </Link>
@@ -322,7 +319,7 @@ function ProjectLink({ project, active }: { project: Project; active: boolean })
 function Page({ route, project, projects, projectId }: { route: Route; project?: Project; projects: Project[] | null; projectId?: string }) {
   if (route.name === 'settings') return <Settings />;
   if (route.name === 'admin') return <Admin />;
-  if (route.name === 'home') return projects?.length === 0 ? <Welcome /> : <CenterSpinner />;
+  if (route.name === 'home') return projects === null ? <CenterSpinner /> : projects.length === 0 ? <Welcome /> : <ProjectGrid projects={projects} />;
   if (projectId && projects && !project)
     return (
       <div className="page narrow">
@@ -348,6 +345,54 @@ function Page({ route, project, projects, projectId }: { route: Route; project?:
     default:
       return null;
   }
+}
+
+function ProjectGrid({ projects }: { projects: Project[] }) {
+  const { me, createProject } = useAppSafe();
+  const pins = pinned.use();
+  const sorted = [...projects.filter((p) => pins.includes(p.id)), ...projects.filter((p) => !pins.includes(p.id))];
+  return (
+    <div className="page">
+      <PageHeader
+        title={t('home.title')}
+        description={t('home.description')}
+        actions={
+          me.scope === 'session' && (
+            <Button variant="primary" icon={FolderPlus} onClick={createProject}>
+              {t('project.new')}
+            </Button>
+          )
+        }
+      />
+      <ul className="item-grid project-grid">
+        {sorted.map((p) => (
+          <li key={p.id} className="item-card project-card">
+            <Link to={paths.catalog(p.id)} className="item-card-link">
+              <ProjectBanner project={p} />
+              <span className="item-info">
+                <span className="item-title truncate" title={p.name}>
+                  {p.name}
+                </span>
+                <span className="item-meta">
+                  <span>{t(`role.${p.role}`)}</span>
+                  {pins.includes(p.id) && (
+                    <>
+                      <span className="dot" aria-hidden>
+                        ·
+                      </span>
+                      <span className="nowrap">
+                        <Star size={13} aria-hidden /> {t('project.pinned')}
+                      </span>
+                    </>
+                  )}
+                </span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function Welcome() {

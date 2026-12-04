@@ -294,7 +294,13 @@ pub fn router(state: State) -> Router {
         )
         .route(
             "/api/v1/projects/{project}",
-            axum::routing::patch(content::rename_project).delete(content::delete_project),
+            axum::routing::patch(content::update_project).delete(content::delete_project),
+        )
+        .route(
+            "/api/v1/projects/{project}/cover",
+            get(content::cover)
+                .put(content::set_cover)
+                .delete(content::remove_cover),
         )
         .route(
             "/api/v1/projects/{project}/leave",

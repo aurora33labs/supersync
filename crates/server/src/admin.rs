@@ -437,6 +437,18 @@ pub async fn snapshot(s: &State, out: &std::path::Path) -> anyhow::Result<()> {
         tokio::fs::copy(super::transfers::blob_path(s, &project, &sha), target).await?;
     }
     snapshot.close().await;
+    // Project cover images are small; they go along as they are.
+    let covers = s.config.data_dir.join("covers");
+    if tokio::fs::try_exists(&covers).await? {
+        tokio::fs::create_dir_all(out.join("covers")).await?;
+        let mut dir = tokio::fs::read_dir(&covers).await?;
+        while let Some(entry) = dir.next_entry().await? {
+            let name = entry.file_name();
+            if name.to_string_lossy().ends_with(".webp") {
+                tokio::fs::copy(entry.path(), out.join("covers").join(name)).await?;
+            }
+        }
+    }
     tokio::fs::write(
         out.join("manifest.json"),
         serde_json::to_vec_pretty(

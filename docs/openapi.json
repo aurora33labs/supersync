@@ -1222,7 +1222,7 @@
     },
     "/projects/{project}": {
       "patch": {
-        "summary": "Rename a project (owner, signed in)",
+        "summary": "Rename a project or change its colour and icon (owner, signed in)",
         "parameters": [
           {
             "name": "project",
@@ -1242,6 +1242,14 @@
                 "properties": {
                   "name": {
                     "type": "string"
+                  },
+                  "color": {
+                    "type": "string",
+                    "description": "`#rrggbb`; empty removes it"
+                  },
+                  "icon": {
+                    "type": "string",
+                    "description": "One of the built-in icons (orbit, wave, prism, blocks, dawn, grid, spark, ring, peak, petal, comet, knot, drop, arch, dots, leaf); empty removes it"
                   }
                 }
               }
@@ -1413,6 +1421,120 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{project}/cover": {
+      "get": {
+        "summary": "The project's cover image as WebP (members)",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "WebP image",
+            "content": {
+              "image/webp": {}
+            }
+          },
+          "404": {
+            "description": "No cover image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Set the cover image from a PNG, JPEG or WebP body of up to 5 MiB (owner, signed in)",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "image/*": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Larger than 5 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Not an image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove the cover image (owner, signed in)",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
                 }
               }
             }
@@ -11661,6 +11783,18 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "color": {
+            "type": "string",
+            "description": "Accent colour, `#rrggbb`"
+          },
+          "icon": {
+            "type": "string",
+            "description": "Built-in icon"
+          },
+          "cover": {
+            "type": "integer",
+            "description": "Version of the cover image; 0 when there is none"
           }
         }
       },
