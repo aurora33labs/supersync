@@ -296,3 +296,9 @@ mark { background: color-mix(in srgb, var(--highlight) 28%, transparent); color:
   .workflow-row { grid-template-columns: auto 1fr auto; }
   .workflow-row .select { grid-column: 2 / 3; }
 }
+
+/* ---------- Combobox ---------- */
+.combobox { position: relative; }
+.combobox-list { position: absolute; z-index: var(--z-drawer); top: calc(100% + 4px); left: 0; right: 0; margin: 0; padding: 4px; list-style: none; max-height: 16rem; overflow-y: auto; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+.combobox-list li { display: flex; align-items: center; gap: var(--space-2); padding: 0.375rem 0.5rem; border-radius: var(--radius-sm); cursor: pointer; font-size: var(--text-base); min-width: 0; }
+.combobox-list li.active { background: var(--surface-2); }

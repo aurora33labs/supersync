@@ -16,6 +16,15 @@ All notable changes are listed here. The project follows [semantic versioning](h
   settings → Appearance; the home page is now a grid of project cards instead of jumping to the
   first project. API: `color` and `icon` on `PATCH /projects/{project}`, and
   `GET/PUT/DELETE /projects/{project}/cover`. Snapshots include the cover images.
+- Adding members suggests people as you type part of their username or name (`GET /users?q=`,
+  any signed-in person, never shows emails). Owners can add anyone on the server, not only people
+  they already share a project with.
+- People change their own username (Settings → Profile; `username` on `PATCH /me`), and
+  administrators edit anyone's name, username and email (Administration → Users). Mentions written
+  before keep the old name as text.
+- Changing a verified email address now waits for the new one to be confirmed: the old address keeps
+  working until the link is opened, then gets a notice (`pending_email` on `GET /me`,
+  `DELETE /me/email` cancels).
 - Every project has a workflow. New projects choose a template (Basic: Draft, In review, Approved,
   Final, Discarded — or Social media) when they are created (`POST /projects` takes `workflow`);
   projects from before get Basic automatically on upgrade, with their publications in its first

@@ -32,6 +32,7 @@ import type {
   Revision,
   Session,
   UploadStatus,
+  UserMatch,
 } from './types';
 
 export const API = '/api/v1';
@@ -121,6 +122,8 @@ export const api = {
   forgot: (login: string) => request<void>('POST', '/auth/forgot', { json: { login } }),
   verifyEmail: (code: string) => request<void>('POST', '/auth/verify-email', { json: { code } }),
   setEmail: (email: string | null) => request<void>('POST', '/me/email', { json: { email } }),
+  cancelEmail: () => request<void>('DELETE', '/me/email'),
+  searchUsers: (q: string, signal?: AbortSignal) => request<UserMatch[]>('GET', `/users?q=${enc(q)}`, { signal }),
   setNotifyEmail: (notify_email: boolean) => request<Me>('PATCH', '/me', { json: { notify_email } }),
   totpSetup: () => request<{ secret: string; uri: string; qr_svg: string }>('POST', '/me/totp/setup'),
   totpEnable: (code: string) => request<{ recovery_codes: string[] }>('POST', '/me/totp/enable', { json: { code } }),
@@ -182,7 +185,7 @@ export const api = {
   adminTestEmail: (to?: string) => request<{ sent_to: string }>('POST', '/admin/email/test', { json: { to: to || null } }),
   logout: () => request<void>('POST', '/auth/logout'),
   me: () => request<Me>('GET', '/me'),
-  updateMe: (display_name: string) => request<Me>('PATCH', '/me', { json: { display_name } }),
+  updateMe: (profile: { display_name?: string; username?: string }) => request<Me>('PATCH', '/me', { json: profile }),
   zipUrl: (item: string, version: number) => `${API}/items/${enc(item)}/revisions/${version}/zip`,
   projectZipUrl: (project: string, items: string[]) => `${API}/projects/${enc(project)}/zip?items=${items.map(enc).join(',')}`,
   instance: () => request<Instance>('GET', '/instance'),
@@ -213,7 +216,7 @@ export const api = {
   adminUsers: () => request<AdminUser[]>('GET', '/admin/users'),
   adminInvite: () => request<TokenResult>('POST', '/admin/invites'),
   adminReset: (user: string) => request<TokenResult>('POST', `/admin/users/${enc(user)}/reset`),
-  adminUpdateUser: (user: string, input: { disabled?: boolean; admin?: boolean; two_factor?: boolean }) => request<void>('PATCH', `/admin/users/${enc(user)}`, { json: input }),
+  adminUpdateUser: (user: string, input: { disabled?: boolean; admin?: boolean; two_factor?: boolean; display_name?: string; username?: string; email?: string }) => request<void>('PATCH', `/admin/users/${enc(user)}`, { json: input }),
   adminDeleteUser: (user: string) => request<void>('DELETE', `/admin/users/${enc(user)}`),
   projects: () => request<Project[]>('GET', '/projects'),
   createProject: (name: string, workflow: { template: string; locale: string }) => request<Project>('POST', '/projects', { json: { name, workflow } }),

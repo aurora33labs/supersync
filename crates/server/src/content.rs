@@ -463,25 +463,14 @@ pub async fn set_member(
     if !["editor", "reader"].contains(&input.role.as_str()) {
         return Err(Error::bad("Invalid role"));
     }
-    let user: String = sqlx::query_scalar("SELECT id FROM users WHERE username=?")
-        .bind(input.username)
-        .fetch_optional(&s.db)
-        .await?
-        .ok_or_else(Error::missing)?;
-    // Owners add people they already work with; anyone else needs an invitation. Strangers get
-    // the same answer as unknown names, so this can't be used to list the server's accounts.
-    if !caller.admin {
-        let shared: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM members a JOIN members b ON a.project_id=b.project_id WHERE a.user_id=? AND b.user_id=? LIMIT 1",
-        )
-        .bind(&caller.user)
-        .bind(&user)
-        .fetch_optional(&s.db)
-        .await?;
-        if shared.is_none() {
-            return Err(Error::missing());
-        }
-    }
+    // Anyone on the server can be added; `GET /users` helps find them by name.
+    let user: String = sqlx::query_scalar(
+        "SELECT id FROM users WHERE username=? AND disabled=0 AND password_hash!='!'",
+    )
+    .bind(input.username)
+    .fetch_optional(&s.db)
+    .await?
+    .ok_or_else(Error::missing)?;
     if user == caller.user {
         return Err(Error::bad("You cannot change your own owner role").code("owner_role"));
     }

@@ -389,3 +389,84 @@ async fn email_verification_forgot_password_and_digests() {
         "each notification is emailed once"
     );
 }
+
+#[tokio::test]
+async fn a_new_email_takes_over_only_once_verified() {
+    let (url, inbox) = smtp().await;
+    let s = server_with(|c| {
+        c.public_url = Some("https://files.example.com".into());
+        c.smtp = Some(Smtp {
+            url,
+            from: "SuperSync <files@example.com>".into(),
+        });
+    })
+    .await;
+    let sam = s.account("sam").await;
+    s.ok(
+        "POST",
+        "/me/email",
+        &sam,
+        json!({"email":"old@example.com"}),
+    )
+    .await;
+    let code = link_in(&inbox.lock().unwrap().pop().unwrap(), "verify");
+    s.ok("POST", "/auth/verify-email", "", json!({"code":code}))
+        .await;
+
+    // The verified address stays until the new one is confirmed.
+    s.ok(
+        "POST",
+        "/me/email",
+        &sam,
+        json!({"email":"new@example.com"}),
+    )
+    .await;
+    let mail = inbox.lock().unwrap().pop().unwrap();
+    assert!(mail.contains("new@example.com"), "{mail}");
+    let me = s.ok("GET", "/me", &sam, Value::Null).await;
+    assert_eq!(me["email"], "old@example.com");
+    assert_eq!(me["email_verified"], true);
+    assert_eq!(me["pending_email"], "new@example.com");
+
+    // Cancelling drops the pending address and its link.
+    s.ok("DELETE", "/me/email", &sam, Value::Null).await;
+    let (status, _) = s
+        .call(
+            "POST",
+            "/auth/verify-email",
+            "",
+            json!({"code":link_in(&mail, "verify")}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(s.ok("GET", "/me", &sam, Value::Null).await["pending_email"].is_null());
+
+    s.ok(
+        "POST",
+        "/me/email",
+        &sam,
+        json!({"email":"new@example.com"}),
+    )
+    .await;
+    let code = link_in(&inbox.lock().unwrap().pop().unwrap(), "verify");
+    s.ok("POST", "/auth/verify-email", "", json!({"code":code}))
+        .await;
+    let me = s.ok("GET", "/me", &sam, Value::Null).await;
+    assert_eq!(me["email"], "new@example.com");
+    assert_eq!(me["email_verified"], true);
+    assert!(me["pending_email"].is_null());
+    // The old address is told about the change.
+    let mut notice = None;
+    for _ in 0..50 {
+        if let Some(m) = inbox.lock().unwrap().pop() {
+            notice = Some(m);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let notice = notice.expect("notice to the old address");
+    assert!(
+        notice.contains("old@example.com") && notice.contains("new@example.com"),
+        "{notice}"
+    );
+}

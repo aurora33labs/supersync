@@ -25,19 +25,19 @@ async fn roles_and_tokens_matrix() {
         .as_str()
         .unwrap()
         .to_string();
-    // Owners add existing people only if they already share a project; a stranger looks unknown.
+    // Owners add anyone with an account; unknown names are refused.
     let (status, _) = s
         .call(
             "PUT",
             &format!("/projects/{p}/members"),
             &owner,
-            json!({"username":"eddie","role":"editor"}),
+            json!({"username":"nobody-here","role":"editor"}),
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     s.join(&owner, &p, &editor, "editor").await;
     s.join(&owner, &p, &reader, "reader").await;
-    // Now that they share a project, Ed can be added to the other one directly.
+    // Ed can be added to the other one directly.
     s.ok(
         "PUT",
         &format!("/projects/{q}/members"),

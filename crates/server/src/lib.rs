@@ -268,7 +268,11 @@ pub fn router(state: State) -> Router {
             axum::routing::delete(oidc::unlink),
         )
         .route("/api/v1/auth/verify-email", post(mail::verify_email))
-        .route("/api/v1/me/email", post(mail::set_email))
+        .route(
+            "/api/v1/me/email",
+            post(mail::set_email).delete(mail::cancel_email),
+        )
+        .route("/api/v1/users", get(auth::search_users))
         .route("/api/v1/admin/email/test", post(mail::test))
         .route("/api/v1/me/totp/setup", post(mfa::setup))
         .route("/api/v1/me/totp/enable", post(mfa::enable))

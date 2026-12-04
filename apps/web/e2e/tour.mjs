@@ -260,6 +260,24 @@ await shot('15a-admin-audit');
 await audit(p, 'admin audit');
 check(true, 'audit log lists sign-ins');
 
+// People: a second account, found by part of its name when adding members.
+const invite = await p.evaluate(async () => (await fetch('/api/v1/admin/invites', { method: 'POST', headers: { 'X-SuperSync-Web': '1' } })).json());
+const other = await browser.newContext();
+await other.request.post(`${base}/api/v1/auth/accept`, { data: { invite: invite.token, username: 'bruno', password: 'a-long-test-password', display_name: 'Bruno Díaz' } });
+await other.close();
+await p.goto(`${base}/admin?tab=users`);
+await p.getByRole('button', { name: 'Actions for bruno' }).click();
+await p.getByRole('menuitem', { name: 'Edit name, username or email' }).click();
+await p.getByRole('dialog').getByLabel('Username').fill('bruno_d');
+await p.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+await p.getByText('@bruno_d updated').waitFor();
+check(true, 'admin renames a user');
+await p.goto(`${base}/settings`);
+await p.getByLabel('Username').fill('alice_m');
+await p.getByRole('button', { name: 'Save', exact: true }).first().click();
+await p.locator('.user-button').getByText('@alice_m').waitFor();
+check(true, 'people change their own username');
+
 // Connecting the Claude app: a registered client gets a consent screen.
 const registered = await p.evaluate(async () => (await fetch('/api/v1/oauth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }) })).json());
 await p.goto(`${base}/oauth/authorize?response_type=code&client_id=${registered.client_id}&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/auth_callback')}&state=s1&code_challenge=${'a'.repeat(43)}&code_challenge_method=S256&scope=read%20write%20share`);
@@ -369,6 +387,18 @@ await p.getByText('Workflow saved').waitFor();
 check(await p.getByLabel('Name of status 4').inputValue() === 'Scheduled', 'switching to the social media template keeps publications');
 await shot('18f-workflow-settings');
 await audit(p, 'workflow settings');
+
+await p.goto(`${projectUrl}/members`);
+await p.getByLabel('Username').fill('díaz');
+await p.getByRole('option', { name: /Bruno Díaz/ }).waitFor();
+await shot('18e-member-suggestions');
+await audit(p, 'member suggestions');
+await p.getByLabel('Username').press('Enter');
+check(await p.getByLabel('Username').inputValue() === 'bruno_d', 'picking a suggestion fills the username');
+await p.getByRole('button', { name: 'Add', exact: true }).click();
+await p.getByText('@bruno_d added as editor').waitFor();
+check(true, 'member added from a suggestion');
+await p.goto(`${projectUrl}/settings`);
 
 // Appearance: colour, icon and cover image, shown on the projects page and the sidebar.
 await p.getByRole('button', { name: '#3d6be0' }).click();

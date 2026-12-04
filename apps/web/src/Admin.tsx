@@ -1,5 +1,5 @@
 import * as Tabs from '@radix-ui/react-tabs';
-import { Building2, DatabaseBackup, FolderKanban, HardDrive, KeyRound, LayoutDashboard, Mail, MoreHorizontal, ScrollText, Search, Shield, ShieldOff, UserCheck, UserMinus, UserPlus, UserX, Users } from 'lucide-react';
+import { Building2, DatabaseBackup, FolderKanban, UserPen, HardDrive, KeyRound, LayoutDashboard, Mail, MoreHorizontal, ScrollText, Search, Shield, ShieldOff, UserCheck, UserMinus, UserPlus, UserX, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api';
 import { useApp } from './context';
@@ -167,6 +167,7 @@ function UsersPanel({ onReset, onInvite }: { onReset: (u: AdminUser) => void; on
   const [error, setError] = useState<unknown>(null);
   const [filter, setFilter] = useState('');
   const [closing, setClosing] = useState<AdminUser | null>(null);
+  const [editing, setEditing] = useState<AdminUser | null>(null);
   async function update(u: AdminUser, change: { disabled?: boolean; admin?: boolean; two_factor?: boolean }, done: string) {
     try {
       await api.adminUpdateUser(u.id, change);
@@ -242,6 +243,7 @@ function UsersPanel({ onReset, onInvite }: { onReset: (u: AdminUser) => void; on
                           <Menu
                             trigger={<IconButton icon={MoreHorizontal} label={t('admin.userActions', { name: u.username })} variant="secondary" size="sm" />}
                             items={[
+                              { label: t('admin.editUser'), icon: UserPen, onSelect: () => setEditing(u) },
                               { label: t('admin.resetPassword'), icon: KeyRound, onSelect: () => onReset(u) },
                               u.disabled
                                 ? { label: t('admin.enable'), icon: UserCheck, onSelect: () => update(u, { disabled: false }, t('admin.enabled', { name: u.username })) }
@@ -262,6 +264,16 @@ function UsersPanel({ onReset, onInvite }: { onReset: (u: AdminUser) => void; on
           </table>
         </div>
       )}
+      {editing && (
+        <EditUserDialog
+          user={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            load();
+          }}
+        />
+      )}
       {closing && (
         <ConfirmDialog
           title={t('admin.closeTitle', { name: closing.username })}
@@ -277,6 +289,51 @@ function UsersPanel({ onReset, onInvite }: { onReset: (u: AdminUser) => void; on
         />
       )}
     </div>
+  );
+}
+
+function EditUserDialog({ user, onClose, onSaved }: { user: AdminUser; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState(user.display_name);
+  const [username, setUsername] = useState(user.username);
+  const [email, setEmail] = useState(user.email ?? '');
+  const [busy, setBusy] = useState(false);
+  const change = {
+    display_name: name.trim() !== user.display_name ? name.trim() : undefined,
+    username: username.trim() !== user.username ? username.trim() : undefined,
+    email: email.trim() !== (user.email ?? '') ? email.trim() : undefined,
+  };
+  const changed = Object.values(change).some((v) => v !== undefined);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.adminUpdateUser(user.id, change);
+      toast(t('admin.userSaved', { name: username.trim() }));
+      onSaved();
+    } catch (err) {
+      toast(errorText(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog title={t('admin.editTitle', { name: user.username })} description={t('admin.editHint')} onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <Field label={t('auth.displayName')}>{(id) => <input id={id} className="input" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} required />}</Field>
+        <Field label={t('auth.username')} hint={t('auth.usernameHint')}>
+          {(id) => <input id={id} className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="none" spellCheck={false} maxLength={64} required />}
+        </Field>
+        <Field label={t('email.address')} hint={t('admin.userEmailHint')}>
+          {(id) => <input id={id} className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={254} />}
+        </Field>
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button type="submit" variant="primary" loading={busy} disabled={!changed || !name.trim() || !username.trim()}>
+            {t('common.save')}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
