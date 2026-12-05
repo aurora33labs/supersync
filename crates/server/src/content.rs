@@ -11,8 +11,17 @@ pub async fn projects(
     ExtractState(s): ExtractState<State>,
     caller: Caller,
 ) -> Result<Json<Vec<Project>>> {
-    let rows=sqlx::query("SELECT p.*,m.role FROM projects p JOIN members m ON m.project_id=p.id WHERE m.user_id=? AND (? IS NULL OR p.id=?) ORDER BY p.created_at")
- .bind(&caller.user).bind(&caller.project).bind(&caller.project).fetch_all(&s.db).await?;
+    // Administrators on the web also get every other project, marked `admin_view`.
+    let rows = sqlx::query(
+        "SELECT p.*,coalesce(m.role,'owner') AS role,m.role IS NULL AS admin_view FROM projects p
+         LEFT JOIN members m ON m.project_id=p.id AND m.user_id=?1
+         WHERE (m.user_id IS NOT NULL OR ?2) AND (?3 IS NULL OR p.id=?3) ORDER BY p.created_at",
+    )
+    .bind(&caller.user)
+    .bind(caller.sees_all())
+    .bind(&caller.project)
+    .fetch_all(&s.db)
+    .await?;
     Ok(Json(rows.iter().map(project_row).collect()))
 }
 /// A project from a row of `projects` joined with the caller's `role`.
@@ -25,6 +34,7 @@ pub(crate) fn project_row(r: &sqlx::sqlite::SqliteRow) -> Project {
         color: r.get("color"),
         icon: r.get("icon"),
         cover: r.get("cover"),
+        admin_view: r.try_get("admin_view").unwrap_or(false),
     }
 }
 #[derive(Deserialize)]
@@ -68,6 +78,7 @@ pub async fn create_project(
         color: None,
         icon: None,
         cover: 0,
+        admin_view: false,
     };
     let mut tx = s.db.begin().await?;
     sqlx::query("INSERT INTO projects(id,name,created_at) VALUES (?,?,?)")
@@ -138,20 +149,23 @@ pub async fn update_project(
     if name.is_some() {
         event_tx(&mut tx, &project, None, "project_renamed", &caller).await?;
     }
-    let row = project_for(&mut *tx, &project, &caller.user).await?;
+    let row = project_for(&mut *tx, &project, &caller).await?;
     tx.commit().await?;
     Ok(Json(row))
 }
 async fn project_for<'e>(
     db: impl sqlx::Executor<'e, Database = Sqlite>,
     project: &str,
-    user: &str,
+    caller: &Caller,
 ) -> Result<Project> {
-    let r = sqlx::query("SELECT p.*,m.role FROM projects p JOIN members m ON m.project_id=p.id WHERE p.id=? AND m.user_id=?")
-        .bind(project)
-        .bind(user)
-        .fetch_one(db)
-        .await?;
+    let r = sqlx::query(
+        "SELECT p.*,coalesce(m.role,'owner') AS role,m.role IS NULL AS admin_view FROM projects p
+         LEFT JOIN members m ON m.project_id=p.id AND m.user_id=?2 WHERE p.id=?1",
+    )
+    .bind(project)
+    .bind(&caller.user)
+    .fetch_one(db)
+    .await?;
     Ok(project_row(&r))
 }
 const COVER_SIZE: u32 = 640;
@@ -216,7 +230,7 @@ pub async fn set_cover(
         .bind(&project)
         .execute(&s.db)
         .await?;
-    Ok(Json(project_for(&s.db, &project, &caller.user).await?))
+    Ok(Json(project_for(&s.db, &project, &caller).await?))
 }
 /// `DELETE /api/v1/projects/{project}/cover`.
 pub async fn remove_cover(
@@ -230,7 +244,7 @@ pub async fn remove_cover(
         .execute(&s.db)
         .await?;
     let _ = tokio::fs::remove_file(cover_path(&s, &project)).await;
-    Ok(Json(project_for(&s.db, &project, &caller.user).await?))
+    Ok(Json(project_for(&s.db, &project, &caller).await?))
 }
 /// `GET /api/v1/projects/{project}/cover`: the cover image, for any member.
 pub async fn cover(

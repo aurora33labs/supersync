@@ -34,6 +34,9 @@ pub struct Project {
     /// Version of the cover image; 0 when there is none.
     #[serde(default)]
     pub cover: i64,
+    /// Listed only because the caller is an administrator, not a member.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub admin_view: bool,
 }
 /// Built-in project icons. The web app draws them; keep both lists in sync.
 pub const PROJECT_ICONS: &[&str] = &[

@@ -217,6 +217,64 @@ async fn shown_version(s: &State, share: &Shared) -> Result<i64> {
     }
 }
 
+/// Link-preview tags (Open Graph) for the page of a public link, so chat apps show its title and
+/// first image. Links with a password only say that they are shared. Doesn't count as a view.
+pub(crate) async fn preview_tags(s: &State, token: &str) -> Option<String> {
+    let share = resolve(s, token).await.ok()?;
+    let instance = super::instance::setting(s, "instance_name")
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "SuperSync".into());
+    let esc = |v: &str| {
+        v.replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let mut tags = vec![format!(
+        r#"<meta property="og:site_name" content="{}" />"#,
+        esc(&instance)
+    )];
+    if share.password.is_some() {
+        tags.push(format!(
+            r#"<meta property="og:title" content="{}" />"#,
+            esc(&format!("Shared from {instance}"))
+        ));
+        return Some(tags.join("\n    "));
+    }
+    let version = shown_version(s, &share).await.ok()?;
+    let r = read_revision(s, &share.item, version).await.ok()?;
+    let description: String = r.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let description: String = description.chars().take(200).collect();
+    tags.push(format!(
+        r#"<meta property="og:title" content="{}" />"#,
+        esc(&r.title)
+    ));
+    tags.push(format!(r#"<title>{}</title>"#, esc(&r.title)));
+    if !description.is_empty() {
+        tags.push(format!(
+            r#"<meta property="og:description" content="{}" />"#,
+            esc(&description)
+        ));
+    }
+    let image = r.attachments.iter().find(|a| {
+        matches!(
+            a.media_type.as_str(),
+            "image/png" | "image/jpeg" | "image/webp"
+        )
+    });
+    if let (Some(a), Some(base)) = (image, s.config.public_url.as_deref()) {
+        tags.push(format!(
+            r#"<meta property="og:image" content="{}/api/v1/public/shares/{}/files/{}/thumbnail" />"#,
+            base.trim_end_matches('/'),
+            esc(token),
+            esc(&a.id)
+        ));
+        tags.push(r#"<meta name="twitter:card" content="summary_large_image" />"#.into());
+    }
+    Some(tags.join("\n    "))
+}
 /// `GET /api/v1/public/shares/{token}`: the shared publication, without authentication.
 pub async fn view(
     ExtractState(s): ExtractState<State>,
