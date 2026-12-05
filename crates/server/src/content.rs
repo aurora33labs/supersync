@@ -1107,8 +1107,9 @@ pub async fn restore(
 async fn set_trash(s: &State, caller: &Caller, item: &str, value: bool) -> Result<StatusCode> {
     let (project, _, _) = item_project(s, caller, item, true).await?;
     let mut tx = s.db.begin().await?;
-    sqlx::query("UPDATE items SET trashed=? WHERE id=?")
+    sqlx::query("UPDATE items SET trashed=?,trashed_at=? WHERE id=?")
         .bind(value)
+        .bind(value.then(|| Utc::now().timestamp()))
         .bind(item)
         .execute(&mut *tx)
         .await?;

@@ -861,3 +861,174 @@ async fn administrators_reach_every_project_from_the_web() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn cleanup_only_suggests() {
+    let s = server().await;
+    let root = s.login("root").await;
+    let olga = s.account("olga").await;
+    let rita = s.account("rita").await;
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Studio"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.join(&olga, &p, &rita, "reader").await;
+    let publish = |title: &'static str, upload: Option<String>| {
+        let mut n = note(title);
+        if let Some(u) = upload {
+            n["upload_ids"] = json!([u]);
+        }
+        let (s, olga, p) = (&s, &olga, &p);
+        async move {
+            s.ok("POST", &format!("/projects/{p}/items"), olga, n).await["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let db = &s.state.db;
+    let long_ago = "2020-01-01T00:00:00+00:00";
+
+    let original = publish("Logo", Some(upload(&s, &olga, &p, b"logo bytes").await)).await;
+    let copy = publish(
+        "Logo copy",
+        Some(upload(&s, &olga, &p, b"logo bytes").await),
+    )
+    .await;
+    let fresh = publish("Fresh draft", None).await;
+    let dropped = publish("Dropped idea", None).await;
+    s.ok(
+        "PUT",
+        &format!("/items/{dropped}/status"),
+        &olga,
+        json!({"status":"Discarded"}),
+    )
+    .await;
+    let big = publish(
+        "Raw footage",
+        Some(upload(&s, &olga, &p, b"pretend this is big").await),
+    )
+    .await;
+    let old = publish("Old trash", None).await;
+    s.ok("DELETE", &format!("/items/{old}"), &olga, Value::Null)
+        .await;
+    // Time passes: the discarded idea, the footage and the trash get old; the footage is huge.
+    for sql in [
+        "UPDATE items SET status_at=?1 WHERE id=?2",
+        "UPDATE revisions SET created_at=?1 WHERE item_id=?2",
+    ] {
+        for item in [&dropped, &big] {
+            sqlx::query(sql)
+                .bind(long_ago)
+                .bind(item)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+    }
+    sqlx::query("UPDATE uploads SET size=200*1024*1024 WHERE id IN (SELECT upload_id FROM attachments WHERE item_id=?)")
+        .bind(&big)
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE items SET trashed_at=1577836800 WHERE id=?")
+        .bind(&old)
+        .execute(db)
+        .await
+        .unwrap();
+
+    let found = s
+        .ok("GET", &format!("/projects/{p}/cleanup"), &olga, Value::Null)
+        .await;
+    let reasons: Vec<(String, String)> = found["to_trash"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["item_id"].as_str().unwrap().into(),
+                x["reason"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    assert!(
+        reasons.contains(&(dropped.clone(), "discarded".into())),
+        "{found}"
+    );
+    assert!(
+        reasons.contains(&(copy.clone(), "duplicate".into())),
+        "{found}"
+    );
+    assert!(reasons.contains(&(big.clone(), "idle".into())), "{found}");
+    assert!(!found.to_string().contains(&original), "the original stays");
+    assert!(!found.to_string().contains(&fresh));
+    assert_eq!(found["to_purge"][0]["item_id"], old.as_str());
+    assert_eq!(
+        found["to_trash"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["item_id"] == copy.as_str())
+            .unwrap()["detail"],
+        "Logo"
+    );
+    // Suggesting changed nothing.
+    for item in [&dropped, &copy, &big] {
+        let r = s
+            .ok("GET", &format!("/items/{item}"), &olga, Value::Null)
+            .await;
+        assert_eq!(r["trashed"], false);
+    }
+    s.ok("GET", &format!("/items/{old}"), &olga, Value::Null)
+        .await;
+
+    // Readers don't get suggestions; dismissed ones stop showing.
+    let (status, _) = s
+        .call("GET", &format!("/projects/{p}/cleanup"), &rita, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    s.ok(
+        "POST",
+        &format!("/projects/{p}/cleanup/dismiss"),
+        &olga,
+        json!({"item_id":copy,"kind":"trash"}),
+    )
+    .await;
+    let found = s
+        .ok("GET", &format!("/projects/{p}/cleanup"), &olga, Value::Null)
+        .await;
+    assert!(!found["to_trash"].to_string().contains(&copy));
+
+    // The owner hears about it once a week; administrators see every project at a glance.
+    supersync_server::cleanup::notify_owners(&s.state)
+        .await
+        .unwrap();
+    supersync_server::cleanup::notify_owners(&s.state)
+        .await
+        .unwrap();
+    let notes = s.ok("GET", "/notifications", &olga, Value::Null).await;
+    assert_eq!(
+        notes.to_string().matches("\"cleanup\"").count(),
+        1,
+        "{notes}"
+    );
+    let overview = s.ok("GET", "/admin/cleanup", &root, Value::Null).await;
+    assert_eq!(overview[0]["project_id"], p.as_str());
+    assert_eq!(overview[0]["to_purge"], 1);
+
+    // Thresholds are a server setting.
+    s.ok(
+        "PATCH",
+        "/admin/instance",
+        &root,
+        json!({"cleanup":{"stale_days":3650,"purge_days":3650,"idle_days":3650}}),
+    )
+    .await;
+    let found = s
+        .ok("GET", &format!("/projects/{p}/cleanup"), &olga, Value::Null)
+        .await;
+    assert_eq!(found["to_trash"].as_array().unwrap().len(), 0, "{found}");
+    assert_eq!(found["to_purge"].as_array().unwrap().len(), 0);
+}

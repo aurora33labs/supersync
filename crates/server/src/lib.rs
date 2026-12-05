@@ -3,6 +3,7 @@ mod audit;
 mod auth;
 pub mod backup;
 mod bulk;
+pub mod cleanup;
 mod comments;
 mod content;
 pub mod guard;
@@ -273,6 +274,12 @@ pub fn router(state: State) -> Router {
             post(mail::set_email).delete(mail::cancel_email),
         )
         .route("/api/v1/users", get(auth::search_users))
+        .route("/api/v1/projects/{project}/cleanup", get(cleanup::list))
+        .route(
+            "/api/v1/projects/{project}/cleanup/dismiss",
+            post(cleanup::dismiss),
+        )
+        .route("/api/v1/admin/cleanup", get(cleanup::overview))
         .route("/api/v1/admin/email/test", post(mail::test))
         .route("/api/v1/me/totp/setup", post(mfa::setup))
         .route("/api/v1/me/totp/enable", post(mfa::enable))

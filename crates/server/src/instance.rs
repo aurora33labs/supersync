@@ -46,6 +46,7 @@ pub async fn instance(ExtractState(s): ExtractState<State>) -> Result<Json<serde
         "email": s.config.smtp.is_some(),
         "sso": s.config.oidc.as_ref().map(|o| o.name.clone()),
         "version": env!("CARGO_PKG_VERSION"),
+        "cleanup": super::cleanup::thresholds(&s).await?,
     })))
 }
 
@@ -210,6 +211,8 @@ pub struct InstanceUpdate {
     pub name: Option<String>,
     pub language: Option<String>,
     pub show_support: Option<bool>,
+    /// Days behind cleanup suggestions: `stale_days`, `idle_days`, `purge_days` (1–3650).
+    pub cleanup: Option<HashMap<String, i64>>,
 }
 pub async fn update(
     ExtractState(s): ExtractState<State>,
@@ -234,6 +237,14 @@ pub async fn update(
     }
     if let Some(show) = input.show_support {
         set_setting(&mut tx, "show_support", if show { "true" } else { "false" }).await?;
+    }
+    for (key, days) in input.cleanup.iter().flatten() {
+        if !["stale_days", "idle_days", "purge_days"].contains(&key.as_str())
+            || !(1..=3650).contains(days)
+        {
+            return Err(Error::bad("Cleanup: days between 1 and 3650").code("invalid_cleanup"));
+        }
+        set_setting(&mut tx, &format!("cleanup_{key}"), &days.to_string()).await?;
     }
     super::audit::record(
         &mut *tx,

@@ -435,6 +435,14 @@ await p.goto(`${projectUrl}/settings`);
 await p.getByRole('button', { name: 'Remove image' }).click();
 await p.waitForFunction(() => !document.querySelector('.appearance-preview img'));
 check(true, 'cover image removed');
+
+// Cleanup: suggestions only. Publishing the same file again is suggested as a copy.
+await p.goto(`${projectUrl}/cleanup`);
+await p.getByRole('heading', { name: 'Cleanup', exact: true }).waitFor();
+await p.waitForTimeout(400);
+await shot('18i-cleanup');
+await audit(p, 'cleanup');
+check(await p.getByRole('button', { name: /Delete .* for good|Move .* to the trash/ }).count() === 0 || await p.getByRole('button', { name: /Delete .* for good|Move .* to the trash/ }).first().isDisabled(), 'cleanup acts only on what is selected');
 await p.goto(videoUrl);
 await p.getByRole('button', { name: 'Status: New. Change status' }).click();
 await p.getByRole('menuitem', { name: 'Approved' }).click();

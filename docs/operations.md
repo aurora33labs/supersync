@@ -47,8 +47,14 @@ and the old version refuses to start, restore the backup taken before the update
 ## Accounts
 
 - **New account:** Admin → Users → Invite. The link (`/invite#…`) works once for seven days.
-- **Project access:** Project → Members → invite link (editor or reader), or add an existing user by
-  username. An invitation never lowers someone's role.
+- **Project access:** Project → Members → invite link (editor or reader), or add an existing user:
+  type part of their username or name and pick them from the suggestions. An invitation never lowers
+  someone's role.
+- **Renaming people:** anyone can change their own username in Settings → Profile; administrators
+  change anyone's name, username and email in Admin → Users.
+- **Administrators** signed in on the web can open, change and delete any project, even ones they
+  are not a member of. Each change there is recorded as `admin_override` in the audit log. Their
+  agent tokens only reach the projects they belong to.
 - **Forgotten password:** see [Lost access](#lost-access).
 - **Agent tokens:** Settings → AI agents. 90 days; one project or all; read or
   read/write. A token for all projects follows the user's current memberships.
@@ -58,6 +64,15 @@ and the old version refuses to start, restore the backup taken before the update
 
 Secrets in invitation and reset links live in the URL fragment, which browsers never send to the
 server. Storage is shared by all users; there are no per-user quotas yet.
+
+## Freeing space
+
+SuperSync never deletes publications on its own. Each project's **Cleanup** page (in the project
+menu) suggests what could go to the trash and what has been in the trash long enough to delete for
+good; owners also get a weekly notice. The Overview in Administration lists every project with
+suggestions and how much space they would free. Adjust the day counts in Admin → Instance. Space
+comes back when publications are deleted for good; the hourly maintenance then removes files no
+other publication uses.
 
 ## Lost access
 

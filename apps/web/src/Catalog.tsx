@@ -1,4 +1,4 @@
-import { Activity as ActivityIcon, ArchiveRestore, Bot, FileArchive, LayoutGrid, List, MoreHorizontal, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Star, Tags, Trash2, Upload, Users, X } from 'lucide-react';
+import { Activity as ActivityIcon, ArchiveRestore, Bot, FileArchive, LayoutGrid, List, MoreHorizontal, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Sparkles, Star, Tags, Trash2, Upload, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
 import { canWrite, useApp } from './context';
@@ -261,6 +261,7 @@ export function Catalog({ project }: { project: Project }) {
                     'separator',
                     { label: isPinned ? t('project.unpin') : t('project.pin'), icon: Star, onSelect: () => togglePin(project.id) },
                     { label: t('catalog.openTrash'), icon: Trash2, onSelect: () => setParams({ trash: '1', kind: null, status: null, stage: null }) },
+                    ...(writable ? [{ label: t('cleanup.title'), icon: Sparkles, to: paths.cleanup(project.id) }] : []),
                   ]}
                 />
                 {writable && (

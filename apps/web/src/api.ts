@@ -1,6 +1,9 @@
 import type {
   Activity,
   AdminProject,
+  CleanupProject,
+  CleanupThresholds,
+  CleanupSuggestions,
   AuditEntry,
   Comment,
   Delivery,
@@ -189,7 +192,7 @@ export const api = {
   zipUrl: (item: string, version: number) => `${API}/items/${enc(item)}/revisions/${version}/zip`,
   projectZipUrl: (project: string, items: string[]) => `${API}/projects/${enc(project)}/zip?items=${items.map(enc).join(',')}`,
   instance: () => request<Instance>('GET', '/instance'),
-  updateInstance: (input: { name?: string; language?: string; show_support?: boolean }) => request<Instance>('PATCH', '/admin/instance', { json: input }),
+  updateInstance: (input: { name?: string; language?: string; show_support?: boolean; cleanup?: Partial<CleanupThresholds> }) => request<Instance>('PATCH', '/admin/instance', { json: input }),
   setup: (input: { code: string; username: string; password: string; display_name?: string; instance_name?: string; language?: string }) =>
     request<Session>('POST', '/setup', { json: input }),
   changePassword: (current: string, next: string, revoke_tokens: boolean) =>
@@ -249,6 +252,9 @@ export const api = {
   trash: (item: string) => request<void>('DELETE', `/items/${enc(item)}`),
   untrash: (item: string) => request<void>('POST', `/items/${enc(item)}/untrash`),
   purge: (item: string) => request<void>('POST', `/items/${enc(item)}/purge`),
+  cleanup: (project: string) => request<CleanupSuggestions>('GET', `/projects/${enc(project)}/cleanup`),
+  dismissCleanup: (project: string, item_id: string, kind: 'trash' | 'purge') => request<void>('POST', `/projects/${enc(project)}/cleanup/dismiss`, { json: { item_id, kind } }),
+  adminCleanup: () => request<CleanupProject[]>('GET', '/admin/cleanup'),
   restore: (item: string, version: number, base_version: number) =>
     request<Published>('POST', `/items/${enc(item)}/restore`, { json: { version, base_version } }),
   revision: (item: string, version: number) =>

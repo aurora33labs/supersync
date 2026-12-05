@@ -1,5 +1,5 @@
 import * as Tabs from '@radix-ui/react-tabs';
-import { Building2, DatabaseBackup, FolderKanban, FolderOpen, FolderX, UserPen, HardDrive, KeyRound, LayoutDashboard, Mail, MoreHorizontal, ScrollText, Search, Shield, ShieldOff, UserCheck, UserMinus, UserPlus, UserX, Users } from 'lucide-react';
+import { Sparkles, Building2, DatabaseBackup, FolderKanban, FolderOpen, FolderX, UserPen, HardDrive, KeyRound, LayoutDashboard, Mail, MoreHorizontal, ScrollText, Search, Shield, ShieldOff, UserCheck, UserMinus, UserPlus, UserX, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api';
 import { useApp } from './context';
@@ -8,8 +8,8 @@ import { LOCALES, errorText, t, type Locale } from './i18n';
 import { navigate, paths, secretLink, useLocation } from './router';
 import { toast } from './store';
 import { auditLabel } from './Security';
-import type { AdminProject, AdminUser, AuditEntry, ServerStatus, TokenResult } from './types';
-import { Avatar, Button, ConfirmDialog, CopyField, Dialog, EmptyState, ErrorState, Field, IconButton, KofiButton, Menu, PageHeader, Skeleton } from './ui';
+import type { AdminProject, AdminUser, AuditEntry, CleanupProject, CleanupThresholds, ServerStatus, TokenResult } from './types';
+import { Avatar, Button, ConfirmDialog, CopyField, Dialog, EmptyState, ErrorState, Field, IconButton, KofiButton, LinkButton, Menu, PageHeader, Skeleton } from './ui';
 
 const TABS = ['overview', 'users', 'projects', 'audit', 'instance'] as const;
 type Tab = (typeof TABS)[number];
@@ -156,8 +156,90 @@ function Overview() {
           </div>
         </div>
       )}
+      <CleanupOverview />
       <p className="muted xsmall">{t('admin.version', { version: status.version })}</p>
     </div>
+  );
+}
+
+/** Projects with cleanup suggestions, most space first. Owners decide; this only shows them. */
+function CleanupOverview() {
+  const [list, setList] = useState<CleanupProject[] | null>(null);
+  useEffect(() => {
+    api.adminCleanup().then(setList, () => setList([]));
+  }, []);
+  if (!list?.length) return null;
+  return (
+    <section className="card">
+      <div className="card-header">
+        <div>
+          <h2>
+            <Sparkles size={18} /> {t('cleanup.overview')}
+          </h2>
+          <p className="muted small">{t('cleanup.overviewHint')}</p>
+        </div>
+      </div>
+      <ul className="list">
+        {list.map((p) => (
+          <li key={p.project_id} className="list-row">
+            <div className="list-row-main">
+              <strong>{p.name}</strong>
+              <span>{t('cleanup.overviewRow', { trash: p.to_trash, purge: p.to_purge, size: bytes(p.purge_bytes + p.trash_bytes) })}</span>
+            </div>
+            <LinkButton size="sm" to={paths.cleanup(p.project_id)}>
+              {t('admin.openProject')}
+            </LinkButton>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function CleanupSettings() {
+  const { instance, setInstance } = useApp();
+  const [days, setDays] = useState(instance.cleanup);
+  const [busy, setBusy] = useState(false);
+  const changed = (Object.keys(days) as (keyof CleanupThresholds)[]).some((k) => days[k] !== instance.cleanup[k]);
+  const valid = Object.values(days).every((d) => Number.isInteger(d) && d >= 1 && d <= 3650);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      setInstance(await api.updateInstance({ cleanup: days }));
+      toast(t('admin.instanceSaved'));
+    } catch (err) {
+      toast(errorText(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+  const field = (key: keyof CleanupThresholds, label: string) => (
+    <Field label={label}>
+      {(id) => <input id={id} className="input" type="number" min={1} max={3650} style={{ maxWidth: 140 }} value={days[key]} onChange={(e) => setDays({ ...days, [key]: Number(e.target.value) })} required />}
+    </Field>
+  );
+  return (
+    <form className="card" onSubmit={submit}>
+      <div className="card-header">
+        <div>
+          <h2>
+            <Sparkles size={18} /> {t('cleanup.settings')}
+          </h2>
+          <p className="muted small">{t('cleanup.settingsHint')}</p>
+        </div>
+      </div>
+      <div className="card-body">
+        {field('stale_days', t('cleanup.staleDays'))}
+        {field('idle_days', t('cleanup.idleDays'))}
+        {field('purge_days', t('cleanup.purgeDays'))}
+      </div>
+      <div className="card-footer">
+        <Button type="submit" variant="primary" loading={busy} disabled={!changed || !valid}>
+          {t('common.save')}
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -391,6 +473,7 @@ function InstancePanel() {
           </Button>
         </div>
       </form>
+      <CleanupSettings />
       {instance.email && <TestEmail />}
       <section className="card about">
         <div className="card-body">
