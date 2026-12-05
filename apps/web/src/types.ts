@@ -23,6 +23,12 @@ export interface Project {
   name: string;
   role: 'owner' | 'editor' | 'reader';
   created_at: string;
+  /** Accent colour as `#rrggbb`. */
+  color?: string;
+  /** One of the built-in icons. */
+  icon?: string;
+  /** Version of the cover image; 0 when there is none. */
+  cover: number;
 }
 export interface Attachment {
   id: string;

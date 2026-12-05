@@ -483,18 +483,13 @@ pub async fn join(
         .execute(&mut *tx)
         .await?;
     super::content::event_tx(&mut tx, &project, None, "member_joined", &caller).await?;
-    let p = sqlx::query("SELECT p.id,p.name,p.created_at,m.role FROM projects p JOIN members m ON m.project_id=p.id WHERE p.id=? AND m.user_id=?")
+    let p = sqlx::query("SELECT p.*,m.role FROM projects p JOIN members m ON m.project_id=p.id WHERE p.id=? AND m.user_id=?")
         .bind(&project)
         .bind(&caller.user)
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Json(supersync_core::Project {
-        id: p.get("id"),
-        name: p.get("name"),
-        role: p.get("role"),
-        created_at: p.get("created_at"),
-    }))
+    Ok(Json(super::content::project_row(&p)))
 }
 #[derive(Deserialize)]
 pub struct ChangePassword {

@@ -13,16 +13,19 @@ pub async fn projects(
 ) -> Result<Json<Vec<Project>>> {
     let rows=sqlx::query("SELECT p.*,m.role FROM projects p JOIN members m ON m.project_id=p.id WHERE m.user_id=? AND (? IS NULL OR p.id=?) ORDER BY p.created_at")
  .bind(&caller.user).bind(&caller.project).bind(&caller.project).fetch_all(&s.db).await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|r| Project {
-                id: r.get("id"),
-                name: r.get("name"),
-                role: r.get("role"),
-                created_at: r.get("created_at"),
-            })
-            .collect(),
-    ))
+    Ok(Json(rows.iter().map(project_row).collect()))
+}
+/// A project from a row of `projects` joined with the caller's `role`.
+pub(crate) fn project_row(r: &sqlx::sqlite::SqliteRow) -> Project {
+    Project {
+        id: r.get("id"),
+        name: r.get("name"),
+        role: r.get("role"),
+        created_at: r.get("created_at"),
+        color: r.get("color"),
+        icon: r.get("icon"),
+        cover: r.get("cover"),
+    }
 }
 #[derive(Deserialize)]
 pub struct NewProject {
@@ -62,6 +65,9 @@ pub async fn create_project(
         name: input.name,
         role: "owner".into(),
         created_at: now(),
+        color: None,
+        icon: None,
+        cover: 0,
     };
     let mut tx = s.db.begin().await?;
     sqlx::query("INSERT INTO projects(id,name,created_at) VALUES (?,?,?)")
@@ -79,30 +85,193 @@ pub async fn create_project(
     tx.commit().await?;
     Ok(Json(project))
 }
-pub async fn rename_project(
+#[derive(Deserialize)]
+pub struct ProjectChanges {
+    pub name: Option<String>,
+    /// `#rrggbb`; empty removes it.
+    pub color: Option<String>,
+    /// One of the built-in icons; empty removes it.
+    pub icon: Option<String>,
+}
+/// `PATCH /api/v1/projects/{project}`: renames it or changes how it looks.
+pub async fn update_project(
     ExtractState(s): ExtractState<State>,
     caller: Caller,
     Path(project): Path<String>,
-    Json(input): Json<Name>,
+    Json(input): Json<ProjectChanges>,
 ) -> Result<Json<Project>> {
     caller.owner(&s, &project).await?;
-    let name = input.name.trim().to_string();
-    text(&name, 200, "Project")?;
+    let name = input.name.map(|n| n.trim().to_string());
+    if let Some(name) = &name {
+        text(name, 200, "Project")?;
+    }
+    let color = input.color.map(|c| c.trim().to_lowercase());
+    let bad_color = |c: &str| {
+        c.len() != 7 || !c.starts_with('#') || !c[1..].chars().all(|h| h.is_ascii_hexdigit())
+    };
+    if color
+        .as_deref()
+        .is_some_and(|c| !c.is_empty() && bad_color(c))
+    {
+        return Err(Error::bad("The colour must look like #3366ff").code("invalid_color"));
+    }
+    let icon = input.icon.map(|i| i.trim().to_string());
+    if icon
+        .as_deref()
+        .is_some_and(|i| !i.is_empty() && !PROJECT_ICONS.contains(&i))
+    {
+        return Err(Error::bad("Unknown icon").code("invalid_icon"));
+    }
     let mut tx = s.db.begin().await?;
-    let created_at: String =
-        sqlx::query_scalar("UPDATE projects SET name=? WHERE id=? RETURNING created_at")
-            .bind(&name)
-            .bind(&project)
-            .fetch_one(&mut *tx)
-            .await?;
-    event_tx(&mut tx, &project, None, "project_renamed", &caller).await?;
+    // Absent fields stay as they are; empty ones are cleared.
+    sqlx::query(
+        "UPDATE projects SET name=coalesce(?1,name),
+         color=CASE WHEN ?2 IS NULL THEN color ELSE nullif(?2,'') END,
+         icon=CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3,'') END WHERE id=?4",
+    )
+    .bind(&name)
+    .bind(&color)
+    .bind(&icon)
+    .bind(&project)
+    .execute(&mut *tx)
+    .await?;
+    if name.is_some() {
+        event_tx(&mut tx, &project, None, "project_renamed", &caller).await?;
+    }
+    let row = project_for(&mut *tx, &project, &caller.user).await?;
     tx.commit().await?;
-    Ok(Json(Project {
-        id: project,
-        name,
-        role: "owner".into(),
-        created_at,
-    }))
+    Ok(Json(row))
+}
+async fn project_for<'e>(
+    db: impl sqlx::Executor<'e, Database = Sqlite>,
+    project: &str,
+    user: &str,
+) -> Result<Project> {
+    let r = sqlx::query("SELECT p.*,m.role FROM projects p JOIN members m ON m.project_id=p.id WHERE p.id=? AND m.user_id=?")
+        .bind(project)
+        .bind(user)
+        .fetch_one(db)
+        .await?;
+    Ok(project_row(&r))
+}
+const COVER_SIZE: u32 = 640;
+fn cover_path(s: &State, project: &str) -> std::path::PathBuf {
+    s.config
+        .data_dir
+        .join("covers")
+        .join(format!("{project}.webp"))
+}
+/// `PUT /api/v1/projects/{project}/cover`: sets the cover image from a PNG, JPEG or WebP body.
+/// It is stored resized, apart from uploads, so it never counts as a file of the project.
+pub async fn set_cover(
+    ExtractState(s): ExtractState<State>,
+    caller: Caller,
+    Path(project): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Json<Project>> {
+    caller.owner(&s, &project).await?;
+    if body.len() > 5 * 1024 * 1024 {
+        return Err(Error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "The image can be at most 5 MiB".into(),
+        ));
+    }
+    let webp = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let mut reader =
+            image::ImageReader::new(std::io::Cursor::new(body)).with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let img = reader
+            .decode()?
+            .thumbnail(COVER_SIZE, COVER_SIZE)
+            .to_rgba8();
+        let mut out = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut out).encode(
+            &img,
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgba8,
+        )?;
+        Ok(out)
+    })
+    .await
+    .map_err(|_| Error::bad("The image could not be read"))?
+    .map_err(|_| {
+        Error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_an_image",
+            "Use a PNG, JPEG or WebP image".into(),
+        )
+    })?;
+    let target = cover_path(&s, &project);
+    tokio::fs::create_dir_all(target.parent().unwrap()).await?;
+    let temp = target.with_extension(format!("{}.tmp", id()));
+    tokio::fs::write(&temp, &webp).await?;
+    tokio::fs::rename(&temp, &target).await?;
+    sqlx::query("UPDATE projects SET cover=cover+1 WHERE id=?")
+        .bind(&project)
+        .execute(&s.db)
+        .await?;
+    Ok(Json(project_for(&s.db, &project, &caller.user).await?))
+}
+/// `DELETE /api/v1/projects/{project}/cover`.
+pub async fn remove_cover(
+    ExtractState(s): ExtractState<State>,
+    caller: Caller,
+    Path(project): Path<String>,
+) -> Result<Json<Project>> {
+    caller.owner(&s, &project).await?;
+    sqlx::query("UPDATE projects SET cover=0 WHERE id=?")
+        .bind(&project)
+        .execute(&s.db)
+        .await?;
+    let _ = tokio::fs::remove_file(cover_path(&s, &project)).await;
+    Ok(Json(project_for(&s.db, &project, &caller.user).await?))
+}
+/// `GET /api/v1/projects/{project}/cover`: the cover image, for any member.
+pub async fn cover(
+    ExtractState(s): ExtractState<State>,
+    caller: Caller,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+) -> Result<axum::response::Response> {
+    use axum::http::header;
+    caller.role(&s, &project, false).await?;
+    let version: i64 = sqlx::query_scalar("SELECT cover FROM projects WHERE id=?")
+        .bind(&project)
+        .fetch_one(&s.db)
+        .await?;
+    if version == 0 {
+        return Err(Error::missing());
+    }
+    let etag = format!("\"c-{project}-{version}\"");
+    let builder = || {
+        axum::response::Response::builder()
+            .header(header::ETAG, &etag)
+            .header(header::CACHE_CONTROL, "private, max-age=86400")
+    };
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|h| h.split(',').any(|t| t.trim() == etag))
+    {
+        return Ok(builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .body(axum::body::Body::empty())
+            .unwrap());
+    }
+    let bytes = tokio::fs::read(cover_path(&s, &project))
+        .await
+        .map_err(|_| Error::missing())?;
+    Ok(builder()
+        .header(header::CONTENT_TYPE, "image/webp")
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .body(axum::body::Body::from(bytes))
+        .unwrap())
 }
 /// A member who is not the owner leaves a project.
 pub async fn leave_project(
@@ -246,6 +415,7 @@ pub(crate) async fn remove_project(s: &State, project: &str) -> Result<()> {
     for upload in uploads {
         let _ = tokio::fs::remove_file(super::transfers::partial_path(s, &upload)).await;
     }
+    let _ = tokio::fs::remove_file(cover_path(s, project)).await;
     let blobs = s.config.data_dir.join("blobs").join(project);
     if tokio::fs::try_exists(&blobs).await? {
         tokio::fs::remove_dir_all(blobs).await?;

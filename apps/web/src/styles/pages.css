@@ -202,3 +202,25 @@
 .totp-secret { font-family: var(--mono); font-size: var(--text-sm); word-break: break-all; padding: var(--space-2); background: var(--surface-2); }
 .item-status { display: flex; margin-top: 0.375rem; min-width: 0; }
 .cell-status { max-width: 11rem; }
+
+/* ---------- Project cards and appearance ---------- */
+.project-avatar { overflow: hidden; }
+.project-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.project-banner { display: grid; place-items: center; aspect-ratio: 16 / 9; color: #fff; overflow: hidden; border-bottom: 1px solid var(--border); }
+.project-banner img { width: 100%; height: 100%; object-fit: cover; }
+.project-banner-initial { font-size: 2.5rem; font-weight: 650; }
+.project-grid { grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); }
+.appearance { display: grid; gap: var(--space-4); }
+.appearance-preview { max-width: 16rem; border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--border); }
+.appearance-preview .project-banner { border-bottom: 0; }
+.appearance-group { display: grid; gap: var(--space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
+.appearance-group legend { padding: 0; margin-bottom: var(--space-2); font-weight: 550; font-size: var(--text-base); }
+.swatches, .icon-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.swatch { position: relative; width: 2rem; height: 2rem; padding: 0; border: 2px solid transparent; border-radius: var(--radius-full); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12); cursor: pointer; }
+.swatch[aria-pressed='true'] { border-color: var(--surface); box-shadow: 0 0 0 2px var(--text); }
+.swatch-custom { background: conic-gradient(#e0475b, #c98a12, #2f9e5b, #1d8fbf, #6553d6, #c0439b, #e0475b); overflow: hidden; }
+.swatch-custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.icon-choice { display: inline-grid; place-items: center; width: 2.5rem; height: 2.5rem; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); color: var(--text); font-weight: 650; cursor: pointer; }
+.icon-choice:hover { border-color: var(--border-strong); }
+.icon-choice[aria-pressed='true'] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); color: var(--accent-fg); }
+.appearance-group:disabled { opacity: 0.6; }

@@ -11,6 +11,11 @@ All notable changes are listed here. The project follows [semantic versioning](h
   Test-only: `zip` 9 and `vitest` 5. Dependabot now groups minor and major updates per ecosystem.
 
 ### Added
+- Projects get a look: a colour, one of 16 built-in abstract icons or a cover image (PNG, JPEG or
+  WebP up to 5 MiB, stored resized and outside the project's storage). Owners set it under Project
+  settings → Appearance; the home page is now a grid of project cards instead of jumping to the
+  first project. API: `color` and `icon` on `PATCH /projects/{project}`, and
+  `GET/PUT/DELETE /projects/{project}/cover`. Snapshots include the cover images.
 - Every project has a workflow. New projects choose a template (Basic: Draft, In review, Approved,
   Final, Discarded — or Social media) when they are created (`POST /projects` takes `workflow`);
   projects from before get Basic automatically on upgrade, with their publications in its first

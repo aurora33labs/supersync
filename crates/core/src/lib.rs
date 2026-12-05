@@ -25,7 +25,21 @@ pub struct Project {
     pub name: String,
     pub role: String,
     pub created_at: String,
+    /// Accent colour as `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// One of [`PROJECT_ICONS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Version of the cover image; 0 when there is none.
+    #[serde(default)]
+    pub cover: i64,
 }
+/// Built-in project icons. The web app draws them; keep both lists in sync.
+pub const PROJECT_ICONS: &[&str] = &[
+    "orbit", "wave", "prism", "blocks", "dawn", "grid", "spark", "ring", "peak", "petal", "comet",
+    "knot", "drop", "arch", "dots", "leaf",
+];
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Attachment {
     pub id: String,
@@ -151,4 +165,22 @@ pub struct Activity {
     /// More about the change, e.g. `{"from":"New","to":"Approved"}` for `status_changed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<serde_json::Value>,
+}
+#[cfg(test)]
+mod icon_tests {
+    #[test]
+    fn web_draws_every_project_icon() {
+        let web = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../apps/web/src/ui/projectIcons.tsx"),
+        )
+        .unwrap();
+        let start = web.find("const shapes").unwrap();
+        let drawn: Vec<&str> = web[start..]
+            .lines()
+            .filter_map(|l| l.strip_prefix("  ")?.strip_suffix(": ("))
+            .filter(|name| name.chars().all(|c| c.is_ascii_lowercase()))
+            .collect();
+        assert_eq!(drawn, super::PROJECT_ICONS);
+    }
 }

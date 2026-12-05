@@ -218,6 +218,10 @@ export const api = {
   projects: () => request<Project[]>('GET', '/projects'),
   createProject: (name: string, workflow: { template: string; locale: string }) => request<Project>('POST', '/projects', { json: { name, workflow } }),
   renameProject: (project: string, name: string) => request<Project>('PATCH', `/projects/${enc(project)}`, { json: { name } }),
+  /** Empty strings remove the colour or icon. */
+  styleProject: (project: string, look: { color?: string; icon?: string }) => request<Project>('PATCH', `/projects/${enc(project)}`, { json: look }),
+  setCover: (project: string, image: Blob) => request<Project>('PUT', `/projects/${enc(project)}/cover`, { body: image, headers: { 'Content-Type': image.type || 'application/octet-stream' } }),
+  removeCover: (project: string) => request<Project>('DELETE', `/projects/${enc(project)}/cover`),
   deleteProject: (project: string) => request<void>('DELETE', `/projects/${enc(project)}`),
   leaveProject: (project: string) => request<void>('POST', `/projects/${enc(project)}/leave`),
   transferProject: (project: string, user_id: string) => request<void>('POST', `/projects/${enc(project)}/transfer`, { json: { user_id } }),

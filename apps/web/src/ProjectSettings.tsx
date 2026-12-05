@@ -1,5 +1,5 @@
-import { DoorOpen, FolderPen, FolderX, Star, Trash2, UserCog, Users } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { DoorOpen, FolderPen, FolderX, ImagePlus, Palette, Star, Trash2, UserCog, Users } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useApp } from './context';
 import { fullDate } from './format';
@@ -7,7 +7,8 @@ import { errorText, t } from './i18n';
 import { navigate, paths } from './router';
 import { pinned, toast, togglePin } from './store';
 import type { Member, Project } from './types';
-import { Avatar, Button, ConfirmDialog, Field, LinkButton, PageHeader } from './ui';
+import { Button, ConfirmDialog, Field, LinkButton, PageHeader } from './ui';
+import { PROJECT_COLORS, PROJECT_ICONS, ProjectAvatar, ProjectBanner, ProjectIcon } from './ui/projectIcons';
 import { StorageCard, WebhooksCard } from './Webhooks';
 import { WorkflowCard } from './Workflow';
 
@@ -39,7 +40,7 @@ export function ProjectSettings({ project }: { project: Project }) {
     <div className="page narrow">
       <PageHeader
         back={{ to: paths.catalog(project.id), label: project.name }}
-        leading={<Avatar id={project.id} name={project.name} size={40} />}
+        leading={<ProjectAvatar project={project} size={40} />}
         title={t('nav.projectSettings')}
         description={t('projectSettings.description', { role: t(`role.${project.role}`).toLowerCase(), date: fullDate(project.created_at) })}
       />
@@ -66,6 +67,7 @@ export function ProjectSettings({ project }: { project: Project }) {
         )}
       </form>
 
+      {owner && <AppearanceCard project={project} />}
       {owner && <WorkflowCard project={project} />}
 
       <section className="card">
@@ -100,6 +102,100 @@ export function ProjectSettings({ project }: { project: Project }) {
       {owner && <WebhooksCard project={project} />}
       {me.scope === 'session' && (owner ? <OwnerZone project={project} /> : <LeaveZone project={project} />)}
     </div>
+  );
+}
+
+function AppearanceCard({ project }: { project: Project }) {
+  const { reloadProjects } = useApp();
+  const [busy, setBusy] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  async function save(change: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await change();
+      await reloadProjects();
+    } catch (err) {
+      toast(errorText(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+  const color = project.color ?? '';
+  return (
+    <section className="card">
+      <div className="card-header">
+        <div>
+          <h2>
+            <Palette size={18} /> {t('appearance.title')}
+          </h2>
+          <p className="muted small">{t('appearance.hint')}</p>
+        </div>
+      </div>
+      <div className="card-body appearance">
+        <div className="appearance-preview">
+          <ProjectBanner project={project} />
+        </div>
+        <fieldset className="appearance-group" disabled={busy}>
+          <legend>{t('appearance.color')}</legend>
+          <div className="swatches">
+            {PROJECT_COLORS.map((c) => (
+              <button key={c} type="button" className="swatch" style={{ background: c }} aria-label={c} aria-pressed={color === c} onClick={() => save(() => api.styleProject(project.id, { color: c }))} />
+            ))}
+            <label className="swatch swatch-custom" title={t('appearance.custom')}>
+              <span className="sr-only">{t('appearance.custom')}</span>
+              <input type="color" value={color || '#3d6be0'} onChange={(e) => save(() => api.styleProject(project.id, { color: e.target.value }))} />
+            </label>
+            {color && (
+              <Button size="sm" variant="ghost" onClick={() => save(() => api.styleProject(project.id, { color: '' }))}>
+                {t('appearance.reset')}
+              </Button>
+            )}
+          </div>
+        </fieldset>
+        <fieldset className="appearance-group" disabled={busy}>
+          <legend>{t('appearance.icon')}</legend>
+          <div className="icon-picker">
+            <button type="button" className="icon-choice" aria-pressed={!project.icon} onClick={() => save(() => api.styleProject(project.id, { icon: '' }))}>
+              <span aria-hidden>{project.name.trim().slice(0, 1).toUpperCase() || '?'}</span>
+              <span className="sr-only">{t('appearance.initial')}</span>
+            </button>
+            {PROJECT_ICONS.map((icon) => (
+              <button key={icon} type="button" className="icon-choice" aria-pressed={project.icon === icon} title={icon} onClick={() => save(() => api.styleProject(project.id, { icon }))}>
+                <ProjectIcon icon={icon} size={22} />
+                <span className="sr-only">{icon}</span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset className="appearance-group" disabled={busy}>
+          <legend>{t('appearance.image')}</legend>
+          <p className="muted small">{t('appearance.imageHint')}</p>
+          <div className="row">
+            <input
+              ref={file}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (!f) return;
+                if (f.size > 5 * 1024 * 1024) return toast(t('appearance.tooLarge'), 'error');
+                save(() => api.setCover(project.id, f));
+              }}
+            />
+            <Button icon={ImagePlus} loading={busy} onClick={() => file.current?.click()}>
+              {project.cover > 0 ? t('appearance.replaceImage') : t('appearance.uploadImage')}
+            </Button>
+            {project.cover > 0 && (
+              <Button variant="danger-ghost" onClick={() => save(() => api.removeCover(project.id))}>
+                {t('appearance.removeImage')}
+              </Button>
+            )}
+          </div>
+        </fieldset>
+      </div>
+    </section>
   );
 }
 

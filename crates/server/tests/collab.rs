@@ -741,3 +741,106 @@ async fn two_step_sign_in() {
     .await;
     assert!(login(&s).await["token"].is_string());
 }
+
+#[tokio::test]
+async fn projects_get_a_colour_an_icon_and_a_cover() {
+    let s = server().await;
+    let olga = s.account("olga").await;
+    let sam = s.account("sam").await;
+    let p = project(&s, &olga, "Launch").await;
+    s.join(&olga, &p, &sam, "editor").await;
+
+    let changed = s
+        .ok(
+            "PATCH",
+            &format!("/projects/{p}"),
+            &olga,
+            json!({"color":"#3366FF","icon":"orbit"}),
+        )
+        .await;
+    assert_eq!(changed["name"], "Launch", "absent fields stay");
+    assert_eq!(changed["color"], "#3366ff");
+    assert_eq!(changed["icon"], "orbit");
+    assert_eq!(changed["cover"], 0);
+    for bad in [json!({"color":"blue"}), json!({"icon":"unicorn"})] {
+        let (status, _) = s.call("PATCH", &format!("/projects/{p}"), &olga, bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = s
+        .call(
+            "PATCH",
+            &format!("/projects/{p}"),
+            &sam,
+            json!({"icon":"wave"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "only the owner");
+
+    let cover = |token: &str, body: Vec<u8>| {
+        s.http
+            .put(format!("{}/api/v1/projects/{p}/cover", s.url))
+            .bearer_auth(token.to_string())
+            .body(body)
+            .send()
+    };
+    let img = image::RgbImage::from_fn(1600, 900, |x, _| image::Rgb([(x % 255) as u8, 90, 200]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    assert_eq!(
+        cover(&sam, png.get_ref().clone()).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        cover(&olga, b"not an image".to_vec())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    let r = cover(&olga, png.into_inner()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.json::<Value>().await.unwrap()["cover"], 1);
+
+    // Members see it; it is resized and stays out of the project's storage.
+    let r = s
+        .http
+        .get(format!("{}/api/v1/projects/{p}/cover", s.url))
+        .bearer_auth(&sam)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-type"], "image/webp");
+    let webp = image::load_from_memory(&r.bytes().await.unwrap()).unwrap();
+    assert!(webp.width() <= 640 && webp.height() <= 640);
+    let usage = s
+        .ok("GET", &format!("/projects/{p}/usage"), &olga, Value::Null)
+        .await;
+    assert_eq!(usage["used_bytes"], 0, "{usage}");
+    let listed = s.ok("GET", "/projects", &sam, Value::Null).await;
+    assert_eq!(listed[0]["cover"], 1);
+    assert_eq!(listed[0]["icon"], "orbit");
+
+    let cleared = s
+        .ok(
+            "PATCH",
+            &format!("/projects/{p}"),
+            &olga,
+            json!({"color":"","icon":""}),
+        )
+        .await;
+    assert!(cleared.get("color").is_none() && cleared.get("icon").is_none());
+    let removed = s
+        .ok(
+            "DELETE",
+            &format!("/projects/{p}/cover"),
+            &olga,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(removed["cover"], 0);
+    let (status, _) = s
+        .call("GET", &format!("/projects/{p}/cover"), &olga, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
