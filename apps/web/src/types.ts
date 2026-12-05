@@ -31,6 +31,8 @@ export interface Project {
   icon?: string;
   /** Version of the cover image; 0 when there is none. */
   cover: number;
+  /** Listed only because you are an administrator, not a member. */
+  admin_view?: boolean;
 }
 export interface Attachment {
   id: string;

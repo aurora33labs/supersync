@@ -140,11 +140,42 @@ impl Caller {
                 .bind(&self.user)
                 .fetch_optional(&s.db)
                 .await?;
-        let role = role.ok_or_else(Error::forbidden)?;
+        let role = match role {
+            Some(role) => role,
+            // Administrators signed in on the web act as owners of every project. Their agent
+            // tokens don't: those stay limited to the projects they belong to.
+            None if self.admin && self.scope == "session" => {
+                let exists: bool =
+                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)")
+                        .bind(project)
+                        .fetch_one(&s.db)
+                        .await?;
+                if !exists {
+                    return Err(Error::forbidden());
+                }
+                if write {
+                    super::audit::note(
+                        s,
+                        Some(&self.user),
+                        "admin_override",
+                        Some(project),
+                        None,
+                        None,
+                    )
+                    .await;
+                }
+                "owner".into()
+            }
+            None => return Err(Error::forbidden()),
+        };
         if write && role == "reader" {
             return Err(Error::forbidden());
         }
         Ok(role)
+    }
+    /// Whether an administrator reaches this project only through their administrator access.
+    pub(crate) fn sees_all(&self) -> bool {
+        self.admin && self.scope == "session"
     }
     pub async fn owner(&self, s: &State, project: &str) -> Result<()> {
         self.human()?;

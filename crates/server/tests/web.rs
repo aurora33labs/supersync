@@ -13,17 +13,21 @@ impl Drop for Server {
     }
 }
 async fn server() -> Server {
+    server_at(None).await
+}
+async fn server_at(public_url: Option<&str>) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let web = dir.path().join("web");
     std::fs::create_dir_all(web.join("assets")).unwrap();
     std::fs::write(
         web.join("index.html"),
-        "<!doctype html><title>SuperSync</title>",
+        "<!doctype html>\n<html>\n  <head>\n    <meta property=\"og:title\" content=\"SuperSync\" />\n    <title>SuperSync</title>\n  </head>\n</html>\n",
     )
     .unwrap();
     std::fs::write(web.join("assets/app-1234.js"), "console.log(1)").unwrap();
     let mut config = Config::new(dir.path().join("data"));
     config.web_dir = Some(web);
+    config.public_url = public_url.map(String::from);
     let state = supersync_server::open(config).await.unwrap();
     admin::create_admin(&state, "alice", "a-long-test-password")
         .await
@@ -345,4 +349,105 @@ async fn catalog_covers_order_and_inline_files() {
                 .starts_with("attachment")
         );
     }
+}
+
+#[tokio::test]
+async fn public_link_pages_carry_preview_tags() {
+    let s = server_at(Some("https://files.example.com")).await;
+    let http = reqwest::Client::new();
+    let token = http
+        .post(format!("{}/api/v1/auth/login", s.url))
+        .json(&json!({"username":"alice","password":"a-long-test-password"}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let call = |method: reqwest::Method, path: String, body: Value| {
+        http.request(method, format!("{}/api/v1{path}", s.url))
+            .bearer_auth(&token)
+            .header("idempotency-key", uuid::Uuid::new_v4().to_string())
+            .json(&body)
+            .send()
+    };
+    let project: Value = call(
+        reqwest::Method::POST,
+        "/projects".into(),
+        json!({"name":"Web"}),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let item: Value = call(
+        reqwest::Method::POST,
+        format!("/projects/{}/items", project["id"].as_str().unwrap()),
+        json!({"kind":"note","title":"Launch <plan>","body":"Ship on \"Friday\".\n\nThen rest.","tags":[]}),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let item = item["id"].as_str().unwrap();
+    let share = |body: Value| call(reqwest::Method::POST, format!("/items/{item}/shares"), body);
+    let open: Value = share(json!({})).await.unwrap().json().await.unwrap();
+    let page = http
+        .get(format!("{}/s/{}", s.url, open["token"].as_str().unwrap()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(
+        page.headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .is_some()
+    );
+    let html = page.text().await.unwrap();
+    assert!(
+        html.contains(r#"<meta property="og:title" content="Launch &lt;plan&gt;" />"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"content="Ship on &quot;Friday&quot;. Then rest.""#),
+        "{html}"
+    );
+    assert!(
+        !html.contains(r#"og:title" content="SuperSync""#),
+        "generic tags go: {html}"
+    );
+
+    // A password-protected link gives nothing away; an unknown one is the plain app.
+    let locked: Value = share(json!({"password":"a-long-share-password"}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let html = http
+        .get(format!("{}/s/{}", s.url, locked["token"].as_str().unwrap()))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        !html.contains("Launch") && html.contains("Shared from"),
+        "{html}"
+    );
+    let html = http
+        .get(format!("{}/s/unknown", s.url))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("<title>SuperSync</title>"));
 }

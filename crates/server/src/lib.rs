@@ -509,7 +509,7 @@ pub fn router(state: State) -> Router {
         ))
         .with_state(state.clone());
     let app = match web_dir {
-        Some(dir) => api.fallback_service(web(dir)),
+        Some(dir) => api.fallback_service(web(dir, state.clone())),
         None => api,
     };
     use tower_http::compression::{
@@ -569,12 +569,53 @@ static OPENAPI: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::ne
         .expect("valid OpenAPI document")
 });
 /// Static web UI with SPA fallback: unknown paths get `index.html` so client routes reload.
-fn web(dir: PathBuf) -> Router {
+fn web(dir: PathBuf, state: State) -> Router {
+    let index = dir.join("index.html");
     let files = tower_http::services::ServeDir::new(&dir)
-        .fallback(tower_http::services::ServeFile::new(dir.join("index.html")));
+        .fallback(tower_http::services::ServeFile::new(&index));
     Router::new()
+        .route(
+            "/s/{token}",
+            get(
+                move |axum::extract::State(s): axum::extract::State<State>,
+                      axum::extract::Path(token): axum::extract::Path<String>| {
+                    let index = index.clone();
+                    async move { share_page(&s, &index, &token).await }
+                },
+            ),
+        )
         .fallback_service(files)
         .layer(axum::middleware::map_response(web_headers))
+        .with_state(state)
+}
+/// The web app's page for a public link, with preview tags for chat apps that unfurl it.
+async fn share_page(s: &State, index: &std::path::Path, token: &str) -> Response {
+    let Ok(html) = tokio::fs::read_to_string(index).await else {
+        return Error::missing().into_response();
+    };
+    let html = match shares::preview_tags(s, token).await {
+        Some(tags) => {
+            // Drop the generic tags the preview replaces, then add the publication's own.
+            let html: String = html
+                .lines()
+                .filter(|l| {
+                    let l = l.trim_start();
+                    !(l.starts_with(r#"<meta property="og:"#) || l.starts_with("<title>"))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            html.replacen("</head>", &format!("  {tags}\n  </head>"), 1)
+        }
+        None => html,
+    };
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        )],
+        html,
+    )
+        .into_response()
 }
 const WEB_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 async fn web_headers(uri: axum::http::Uri, mut response: Response) -> Response {

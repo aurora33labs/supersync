@@ -1,5 +1,5 @@
 import * as Tabs from '@radix-ui/react-tabs';
-import { Building2, DatabaseBackup, FolderKanban, UserPen, HardDrive, KeyRound, LayoutDashboard, Mail, MoreHorizontal, ScrollText, Search, Shield, ShieldOff, UserCheck, UserMinus, UserPlus, UserX, Users } from 'lucide-react';
+import { Building2, DatabaseBackup, FolderKanban, FolderOpen, FolderX, UserPen, HardDrive, KeyRound, LayoutDashboard, Mail, MoreHorizontal, ScrollText, Search, Shield, ShieldOff, UserCheck, UserMinus, UserPlus, UserX, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api';
 import { useApp } from './context';
@@ -446,6 +446,8 @@ function ProjectsPanel() {
   const [projects, setProjects] = useState<AdminProject[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [editing, setEditing] = useState<AdminProject | null>(null);
+  const [deleting, setDeleting] = useState<AdminProject | null>(null);
+  const { reloadProjects } = useApp();
   const [limit, setLimit] = useState('');
   const load = useCallback(() => api.adminProjects().then(setProjects, setError), []);
   useEffect(() => {
@@ -496,15 +498,22 @@ function ProjectsPanel() {
                   )}
                 </td>
                 <td className="cell-actions">
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setEditing(p);
-                      setLimit(p.quota_bytes ? String(+(p.quota_bytes / GIB).toFixed(2)) : '');
-                    }}
-                  >
-                    {t('admin.setLimit')}
-                  </Button>
+                  <Menu
+                    trigger={<IconButton icon={MoreHorizontal} label={t('admin.projectActions', { name: p.name })} variant="secondary" size="sm" />}
+                    items={[
+                      { label: t('admin.openProject'), icon: FolderOpen, onSelect: () => navigate(paths.catalog(p.id)) },
+                      {
+                        label: t('admin.setLimit'),
+                        icon: HardDrive,
+                        onSelect: () => {
+                          setEditing(p);
+                          setLimit(p.quota_bytes ? String(+(p.quota_bytes / GIB).toFixed(2)) : '');
+                        },
+                      },
+                      'separator',
+                      { label: t('admin.deleteProject'), icon: FolderX, danger: true, onSelect: () => setDeleting(p) },
+                    ]}
+                  />
                 </td>
               </tr>
             );
@@ -529,6 +538,21 @@ function ProjectsPanel() {
             {(id) => <input id={id} className="input" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder="—" />}
           </Field>
         </ConfirmDialog>
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title={t('admin.deleteProjectTitle', { name: deleting.name })}
+          description={t('admin.deleteProjectHint', { items: deleting.items, size: bytes(deleting.used_bytes) })}
+          confirmLabel={t('admin.deleteProject')}
+          confirmText={deleting.name}
+          onConfirm={async () => {
+            await api.deleteProject(deleting.id);
+            toast(t('admin.projectDeleted', { name: deleting.name }));
+            load();
+            reloadProjects();
+          }}
+          onClose={() => setDeleting(null)}
+        />
       )}
     </div>
   );

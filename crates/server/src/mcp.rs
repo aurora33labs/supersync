@@ -42,8 +42,10 @@ or closed). search_items with stage=\"open\" lists what is still to do (todo + a
 set_status moves publications to a status by name (it does not create a version) and can leave a comment, e.g. the link \
 where it was scheduled or published. Use the project's own status names; never encode statuses as tags.\n\
 6. Reading: read_item returns the text and the file list; view_file shows you an image or text file directly; \
-download_link returns a curl command to download any file. public_file_link gives public URLs of files for services that \
-fetch media by URL (social schedulers such as Buffer).\n\
+download_link returns a curl command to download any file. public_file_link makes a public link to a note or its files \
+with a preview (page URL, Markdown with the images, a thumbnail), for people without an account or services that fetch \
+media by URL (social schedulers such as Buffer). list_comments and add_comment read and write the discussion of a \
+publication; paste a public link in a comment when someone should see the result.\n\
 Tickets from prepare_upload and download_link work once, for one hour (uploads stay valid while blocks keep arriving).";
 
 fn tool_error(message: impl Into<String>) -> ErrorData {
@@ -496,6 +498,36 @@ pub async fn drop_download(
     .await
 }
 
+/// An image re-encoded as JPEG no larger than `max` pixels a side, with its original size.
+async fn jpeg(s: &State, path: std::path::PathBuf, max: u32) -> Result<(Vec<u8>, u32, u32)> {
+    let permit = s
+        .thumbnails
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| Error::bad("The server is shutting down"))?;
+    tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<u8>, u32, u32)> {
+        let _permit = permit;
+        let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(12_000);
+        limits.max_image_height = Some(12_000);
+        limits.max_alloc = Some(512 * 1024 * 1024);
+        reader.limits(limits);
+        let mut img = reader.decode()?;
+        let (width, height) = (img.width(), img.height());
+        if width.max(height) > max {
+            img = img.resize(max, max, image::imageops::FilterType::Triangle);
+        }
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .encode_image(&img.to_rgb8())?;
+        Ok((out, width, height))
+    })
+    .await
+    .map_err(|_| Error::bad("The image could not be read"))?
+    .map_err(|_| Error::bad("The image could not be read"))
+}
 /// An attachment as content the model can see: images re-encoded small enough, or text.
 async fn view(s: &State, c: &Caller, p: &FileArgs) -> Result<Vec<ContentBlock>> {
     let (path, name, size, _, media_type) =
@@ -505,34 +537,7 @@ async fn view(s: &State, c: &Caller, p: &FileArgs) -> Result<Vec<ContentBlock>> 
         Some("image/png" | "image/jpeg" | "image/webp")
     );
     if image && size <= 64 * 1024 * 1024 {
-        let permit = s
-            .thumbnails
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::bad("The server is shutting down"))?;
-        let (jpeg, width, height) =
-            tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<u8>, u32, u32)> {
-                let _permit = permit;
-                let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
-                let mut limits = image::Limits::default();
-                limits.max_image_width = Some(12_000);
-                limits.max_image_height = Some(12_000);
-                limits.max_alloc = Some(512 * 1024 * 1024);
-                reader.limits(limits);
-                let mut img = reader.decode()?;
-                let (width, height) = (img.width(), img.height());
-                if width.max(height) > 1568 {
-                    img = img.resize(1568, 1568, image::imageops::FilterType::Triangle);
-                }
-                let mut out = Vec::new();
-                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
-                    .encode_image(&img.to_rgb8())?;
-                Ok((out, width, height))
-            })
-            .await
-            .map_err(|_| Error::bad("The image could not be read"))?
-            .map_err(|_| Error::bad("The image could not be read"))?;
+        let (jpeg, width, height) = jpeg(s, path, 1568).await?;
         return Ok(vec![
             ContentBlock::text(format!("{name} ({width}×{height} px)")),
             ContentBlock::image(data_encoding::BASE64.encode(&jpeg), "image/jpeg"),
@@ -644,6 +649,8 @@ struct LinkArgs {
     file_id: Option<String>,
     #[schemars(description = "Days the links work, 1–365; default 30")]
     days: Option<i64>,
+    #[schemars(description = "true: the page always shows the newest version instead of this one")]
+    latest: Option<bool>,
 }
 #[derive(Deserialize, JsonSchema)]
 struct CommentArgs {
@@ -956,7 +963,10 @@ impl Connector {
         })
     }
     #[tool(
-        description = "Public read-only URLs for a publication's files, for services that fetch media by URL (Buffer, social schedulers, CMSs). Anyone with a URL can open it until it expires. Needs a token allowed to create public links"
+        description = "Creates a public read-only link to a publication (note or files) and shows a preview: the page URL, \
+direct URLs of its files for services that fetch media by URL (Buffer, social schedulers, CMSs), and a thumbnail of the first \
+image. Paste the page link (or the Markdown it returns) where people should see it. Anyone with a URL can open it until it \
+expires. Needs a token allowed to create public links"
     )]
     async fn public_file_link(
         &self,
@@ -969,48 +979,97 @@ impl Connector {
             .await
             .unwrap_or_else(|e| match e {});
         let base = public_url(&self.s, &parts);
-        reply(
-            async {
-                let (_, head, _) = content::item_project(&self.s, &c, &p.item_id, true).await?;
-                let version = p.version.unwrap_or(head);
-                let Json(link) = super::shares::create(
-                    self.state(),
-                    ip,
-                    c,
-                    Path(p.item_id.clone()),
-                    Json(super::shares::NewShare {
-                        version: Some(version),
-                        days: Some(p.days.unwrap_or(30)),
-                        password: None,
-                    }),
-                )
-                .await?;
-                let token = link["token"].as_str().unwrap_or_default().to_string();
-                let rev = content::read_revision(&self.s, &p.item_id, version).await?;
-                let files: Vec<serde_json::Value> = rev
-                    .attachments
-                    .iter()
-                    .filter(|a| p.file_id.as_deref().is_none_or(|f| f == a.id))
-                    .map(|a| {
-                        serde_json::json!({
-                            "name": a.name,
-                            "media_type": a.media_type,
-                            "size": a.size,
-                            "url": format!("{base}/api/v1/public/shares/{token}/files/{}?inline=1", a.id),
-                        })
-                    })
-                    .collect();
-                if files.is_empty() {
-                    return Err(Error::bad("That publication has no such file"));
-                }
-                Ok(serde_json::json!({
-                    "page": format!("{base}/s/{token}"),
-                    "expires_at": link["expires_at"],
-                    "files": files,
-                }))
+        let made = async {
+            let (_, head, _) = content::item_project(&self.s, &c, &p.item_id, true).await?;
+            let latest = p.latest.unwrap_or(false);
+            let version = if latest {
+                head
+            } else {
+                p.version.unwrap_or(head)
+            };
+            let rev = content::read_revision(&self.s, &p.item_id, version).await?;
+            let files: Vec<_> = rev
+                .attachments
+                .iter()
+                .filter(|a| p.file_id.as_deref().is_none_or(|f| f == a.id))
+                .collect();
+            if p.file_id.is_some() && files.is_empty() {
+                return Err(Error::bad("That publication has no such file"));
             }
-            .await,
-        )
+            let Json(link) = super::shares::create(
+                self.state(),
+                ip,
+                c.clone(),
+                Path(p.item_id.clone()),
+                Json(super::shares::NewShare {
+                    version: (!latest).then_some(version),
+                    days: Some(p.days.unwrap_or(30)),
+                    password: None,
+                }),
+            )
+            .await?;
+            let token = link["token"].as_str().unwrap_or_default().to_string();
+            let page = format!("{base}/s/{token}");
+            let url = |id: &str| format!("{base}/api/v1/public/shares/{token}/files/{id}?inline=1");
+            // Markdown for chat clients and documents that render it: the page, then images inline.
+            let mut markdown = format!("[{}]({page})", rev.title.replace(['[', ']'], ""));
+            for a in &files {
+                if a.media_type.starts_with("image/") {
+                    markdown.push_str(&format!(
+                        "\n\n![{}]({})",
+                        a.name.replace(['[', ']'], ""),
+                        url(&a.id)
+                    ));
+                }
+            }
+            let preview = match files.iter().find(|a| {
+                matches!(
+                    a.media_type.as_str(),
+                    "image/png" | "image/jpeg" | "image/webp"
+                ) && a.size <= 64 * 1024 * 1024
+            }) {
+                Some(a) => {
+                    let (path, ..) =
+                        super::transfers::attachment(&self.s, &c, &p.item_id, version, &a.id)
+                            .await?;
+                    jpeg(&self.s, path, 512).await.ok().map(|(bytes, ..)| bytes)
+                }
+                None => None,
+            };
+            let json = serde_json::json!({
+                "page": page,
+                "expires_at": link["expires_at"],
+                "follows_latest": latest,
+                "markdown": markdown,
+                "files": files.iter().map(|a| serde_json::json!({
+                    "name": a.name,
+                    "media_type": a.media_type,
+                    "size": a.size,
+                    "url": url(&a.id),
+                })).collect::<Vec<_>>(),
+            });
+            let mut blocks = vec![
+                ContentBlock::text(serde_json::to_string_pretty(&json)?),
+                ContentBlock::resource_link(
+                    rmcp::model::Resource::new(page.clone(), rev.title.clone())
+                        .with_title(rev.title.clone())
+                        .with_description("Public SuperSync page")
+                        .with_mime_type("text/html"),
+                ),
+            ];
+            if let Some(bytes) = preview {
+                blocks.push(ContentBlock::image(
+                    data_encoding::BASE64.encode(&bytes),
+                    "image/jpeg",
+                ));
+            }
+            Ok(blocks)
+        }
+        .await;
+        Ok(match made {
+            Ok(blocks) => CallToolResult::success(blocks),
+            Err(Error(_, _, message)) => CallToolResult::error(vec![ContentBlock::text(message)]),
+        })
     }
     #[tool(description = "Comments on a publication, oldest first")]
     async fn list_comments(

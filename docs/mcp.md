@@ -40,6 +40,11 @@ To ask what is still to do, Claude uses `search_items` with `stage: "open"` (eve
 
 Public file links expire (30 days by default), long after Buffer has copied the media.
 
+To show a result to someone, ask Claude to create a public link and post it as a comment (for
+example *"make a public link to the final cover and add it as a comment on the brief"*): it calls
+`public_file_link` and then `add_comment` with the page link. Chat apps such as Slack or WhatsApp
+unfurl that page with the publication's title and first image.
+
 ## Connect with a token
 
 Create a token in **Settings → AI agents**. The screen shows the exact command
@@ -79,7 +84,7 @@ or configuration for each client:
 | `prepare_upload` | Single-use shell command that uploads a local file of any size in 8 MiB blocks with `curl` (new item or new version); running it again after an interruption carries on |
 | `download_link` | Single-use `curl` command to download an attachment without overwriting local files |
 | `view_file` | Shows an image (resized to at most 1568 px) or text file to the model directly, without a terminal |
-| `public_file_link` | Public read-only URLs of a publication's files, for services that fetch media by URL (needs permission to create public links) |
+| `public_file_link` | Public link to a note or its files with a preview: page URL, direct file URLs for services that fetch media by URL, Markdown with the images, a link block and a thumbnail the chat can show. `latest: true` follows the newest version (needs permission to create public links) |
 | `set_status` | Move publications to a workflow status by name (no new version), optionally with a comment |
 | `list_comments` / `add_comment` | Read and write comments; `@username` notifies members |
 | `trash_item` / `restore_item` | Move to or out of the trash |

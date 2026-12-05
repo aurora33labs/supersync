@@ -781,3 +781,83 @@ async fn catalog_filters_by_tag_and_sorts_by_title() {
     assert_eq!(titles(&rest), ["carrot"]);
     assert!(rest["next_cursor"].is_null());
 }
+
+#[tokio::test]
+async fn administrators_reach_every_project_from_the_web() {
+    let s = server().await;
+    let olga = s.account("olga").await;
+    let root = s.login("root").await;
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Private"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let item = s
+        .ok(
+            "POST",
+            &format!("/projects/{p}/items"),
+            &olga,
+            note("Secret plan"),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Listed apart from their own projects, and readable.
+    let listed = s.ok("GET", "/projects", &root, Value::Null).await;
+    let private = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == p)
+        .unwrap();
+    assert_eq!(private["admin_view"], true);
+    assert_eq!(private["role"], "owner");
+    assert!(
+        s.ok("GET", "/projects", &olga, Value::Null).await[0]
+            .get("admin_view")
+            .is_none()
+    );
+    s.ok("GET", &format!("/items/{item}"), &root, Value::Null)
+        .await;
+
+    // Their agent tokens stay limited to their own memberships.
+    let pat = s.token(&root, None, "write").await;
+    let (status, _) = s
+        .call("GET", &format!("/items/{item}"), &pat, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        !s.ok("GET", "/projects", &pat, Value::Null)
+            .await
+            .to_string()
+            .contains(&p)
+    );
+    let normal = s.account("sam").await;
+    let (status, _) = s
+        .call("GET", &format!("/items/{item}"), &normal, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // They can trash, purge and delete, and each write is in the audit log.
+    s.ok("DELETE", &format!("/items/{item}"), &root, Value::Null)
+        .await;
+    s.ok("POST", &format!("/items/{item}/purge"), &root, Value::Null)
+        .await;
+    s.ok("DELETE", &format!("/projects/{p}"), &root, Value::Null)
+        .await;
+    assert!(
+        !s.ok("GET", "/projects", &olga, Value::Null)
+            .await
+            .to_string()
+            .contains(&p)
+    );
+    let log = s.ok("GET", "/admin/audit", &root, Value::Null).await;
+    assert!(log.to_string().contains("admin_override"), "{log}");
+    let (status, _) = s
+        .call("DELETE", "/projects/no-such-project", &root, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

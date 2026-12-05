@@ -402,8 +402,29 @@ async fn chat_clients_view_files_and_get_public_urls() {
         json!({"item_id":item,"days":7}),
     )
     .await;
-    let link: Value =
-        serde_json::from_str(link["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    // A preview for the chat: the details, a link to the page and a small thumbnail.
+    let blocks = link["result"]["content"].clone();
+    assert_eq!(blocks[1]["type"], "resource_link", "{blocks}");
+    assert!(
+        blocks[1]["uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://files.example.com/s/")
+    );
+    assert_eq!(blocks[2]["type"], "image");
+    let thumb = data_encoding::BASE64
+        .decode(blocks[2]["data"].as_str().unwrap().as_bytes())
+        .unwrap();
+    let thumb = image::load_from_memory(&thumb).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (512, 256));
+    let link: Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap()).unwrap();
+    assert!(
+        link["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("![banner.png](https://files.example.com/api/v1/public/shares/"),
+        "{link}"
+    );
     let url = link["files"][0]["url"].as_str().unwrap();
     assert!(
         url.starts_with("https://files.example.com/api/v1/public/shares/")
@@ -416,4 +437,40 @@ async fn chat_clients_view_files_and_get_public_urls() {
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(r.headers()["content-type"], "image/png");
     assert_eq!(r.bytes().await.unwrap().len(), bytes.len());
+
+    // Notes without files get a page too, which can follow the newest version.
+    let note_id = s
+        .ok(
+            "POST",
+            &format!("/projects/{p}/items"),
+            &olga,
+            note("Release notes"),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_, page) = mcp(
+        &s,
+        &agent,
+        "public_file_link",
+        json!({"item_id":note_id,"latest":true}),
+    )
+    .await;
+    let blocks = &page["result"]["content"];
+    assert_eq!(page["result"]["isError"], false, "{page}");
+    assert_eq!(
+        blocks.as_array().unwrap().len(),
+        2,
+        "no thumbnail without an image"
+    );
+    let page: Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(page["follows_latest"], true);
+    assert_eq!(page["files"], json!([]));
+    assert!(
+        page["markdown"]
+            .as_str()
+            .unwrap()
+            .starts_with("[Release notes](https://files.example.com/s/")
+    );
 }

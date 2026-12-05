@@ -25,6 +25,14 @@ All notable changes are listed here. The project follows [semantic versioning](h
 - Changing a verified email address now waits for the new one to be confirmed: the old address keeps
   working until the link is opened, then gets a notice (`pending_email` on `GET /me`,
   `DELETE /me/email` cancels).
+- Administrators signed in on the web have full access to every project: the projects page lists the
+  ones they are not a member of under "Other projects", and Administration → Projects can open or
+  delete any project. Each change they make there is recorded as `admin_override` in the audit log.
+  Their agent tokens keep only their own memberships.
+- MCP `public_file_link` returns a preview the chat can show (a link block, Markdown with the
+  images and a thumbnail of the first one), works for notes without files, and can follow the
+  newest version (`latest`). Public link pages carry Open Graph tags (title, text, first image), so
+  chat apps unfurl them; links with a password reveal nothing.
 - Every project has a workflow. New projects choose a template (Basic: Draft, In review, Approved,
   Final, Discarded — or Social media) when they are created (`POST /projects` takes `workflow`);
   projects from before get Basic automatically on upgrade, with their publications in its first

@@ -198,7 +198,9 @@ function Shell({ me, instance, setInstance, reloadMe, onLogout }: { me: Me; inst
     [me, instance, projects, reloadProjects, reloadMe, setInstance, onLogout],
   );
 
-  const sorted = projects ?? [];
+  // Projects an administrator only reaches through admin access stay off the sidebar unless
+  // pinned or open; the projects page lists them apart.
+  const sorted = (projects ?? []).filter((p) => !p.admin_view || pins.includes(p.id) || p.id === projectId);
   const pinnedProjects = sorted.filter((p) => pins.includes(p.id));
   const otherProjects = sorted.filter((p) => !pins.includes(p.id));
 
@@ -311,7 +313,7 @@ function ProjectLink({ project, active }: { project: Project; active: boolean })
     <Link to={paths.catalog(project.id)} className={`nav-link ${active ? 'active' : ''}`} title={project.name} aria-current={active ? 'page' : undefined}>
       <ProjectAvatar project={project} />
       <span className="label">{project.name}</span>
-      {project.role !== 'owner' && <span className="meta">{t(`role.${project.role}`)}</span>}
+      {project.admin_view ? <span className="meta">{t('nav.adminBadge')}</span> : project.role !== 'owner' && <span className="meta">{t(`role.${project.role}`)}</span>}
     </Link>
   );
 }
@@ -350,7 +352,9 @@ function Page({ route, project, projects, projectId }: { route: Route; project?:
 function ProjectGrid({ projects }: { projects: Project[] }) {
   const { me, createProject } = useAppSafe();
   const pins = pinned.use();
-  const sorted = [...projects.filter((p) => pins.includes(p.id)), ...projects.filter((p) => !pins.includes(p.id))];
+  const mine = projects.filter((p) => !p.admin_view);
+  const others = projects.filter((p) => p.admin_view);
+  const sorted = [...mine.filter((p) => pins.includes(p.id)), ...mine.filter((p) => !pins.includes(p.id))];
   return (
     <div className="page">
       <PageHeader
@@ -364,34 +368,51 @@ function ProjectGrid({ projects }: { projects: Project[] }) {
           )
         }
       />
-      <ul className="item-grid project-grid">
-        {sorted.map((p) => (
-          <li key={p.id} className="item-card project-card">
-            <Link to={paths.catalog(p.id)} className="item-card-link">
-              <ProjectBanner project={p} />
-              <span className="item-info">
-                <span className="item-title truncate" title={p.name}>
-                  {p.name}
-                </span>
-                <span className="item-meta">
-                  <span>{t(`role.${p.role}`)}</span>
-                  {pins.includes(p.id) && (
-                    <>
-                      <span className="dot" aria-hidden>
-                        ·
-                      </span>
-                      <span className="nowrap">
-                        <Star size={13} aria-hidden /> {t('project.pinned')}
-                      </span>
-                    </>
-                  )}
-                </span>
-              </span>
-            </Link>
-          </li>
-        ))}
-      </ul>
+      <ProjectCards projects={sorted} pins={pins} />
+      {others.length > 0 && (
+        <section className="stack" style={{ marginTop: 'var(--space-8)' }} aria-labelledby="admin-projects">
+          <div>
+            <h2 id="admin-projects" className="section-title">
+              {t('home.adminProjects')}
+            </h2>
+            <p className="muted small">{t('home.adminProjectsHint')}</p>
+          </div>
+          <ProjectCards projects={others} pins={pins} />
+        </section>
+      )}
     </div>
+  );
+}
+
+function ProjectCards({ projects, pins }: { projects: Project[]; pins: string[] }) {
+  return (
+    <ul className="item-grid project-grid">
+      {projects.map((p) => (
+        <li key={p.id} className="item-card project-card">
+          <Link to={paths.catalog(p.id)} className="item-card-link">
+            <ProjectBanner project={p} />
+            <span className="item-info">
+              <span className="item-title truncate" title={p.name}>
+                {p.name}
+              </span>
+              <span className="item-meta">
+                <span>{p.admin_view ? t('project.adminAccess') : t(`role.${p.role}`)}</span>
+                {pins.includes(p.id) && (
+                  <>
+                    <span className="dot" aria-hidden>
+                      ·
+                    </span>
+                    <span className="nowrap">
+                      <Star size={13} aria-hidden /> {t('project.pinned')}
+                    </span>
+                  </>
+                )}
+              </span>
+            </span>
+          </Link>
+        </li>
+      ))}
+    </ul>
   );
 }
 
