@@ -1114,6 +1114,20 @@ expires. Needs a token allowed to create public links"
                 .map(|Json(v)| v),
         )
     }
+    #[tool(
+        description = "Suggestions to free space in a project: publications that could go to the trash (discarded long ago, exact duplicates, large and untouched) and trashed ones that could be deleted for good. Read-only: only suggest them to the person; use trash_item only if they ask, and never delete for good"
+    )]
+    async fn cleanup_suggestions(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(p): Parameters<ProjectArgs>,
+    ) -> ToolResult {
+        reply(
+            super::cleanup::list(self.state(), caller(&parts)?, Path(p.project_id))
+                .await
+                .map(|Json(v)| v),
+        )
+    }
     #[tool(description = "Publishes a text or Markdown note in a project")]
     async fn create_note(
         &self,

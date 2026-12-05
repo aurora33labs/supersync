@@ -33,6 +33,14 @@ All notable changes are listed here. The project follows [semantic versioning](h
   images and a thumbnail of the first one), works for notes without files, and can follow the
   newest version (`latest`). Public link pages carry Open Graph tags (title, text, first image), so
   chat apps unfurl them; links with a password reveal nothing.
+- Cleanup suggestions, never automatic: each project's **Cleanup** page lists publications that
+  could go to the trash (in a discarded status for 30 days, exact copies of older ones, or 100 MiB
+  and untouched for 180 days) and trashed ones that could be deleted for good (after 30 days). People
+  pick what to act on, or hide a suggestion; deleting for good stays owner-only with a typed
+  confirmation. Owners get a weekly notice when there is something to review, administrators see
+  every project on the Overview, and the day counts are set in Administration → Instance. API:
+  `GET /projects/{project}/cleanup`, `POST /projects/{project}/cleanup/dismiss`, `GET /admin/cleanup`;
+  MCP: read-only `cleanup_suggestions`.
 - Every project has a workflow. New projects choose a template (Basic: Draft, In review, Approved,
   Final, Discarded — or Social media) when they are created (`POST /projects` takes `workflow`);
   projects from before get Basic automatically on upgrade, with their publications in its first

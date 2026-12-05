@@ -454,6 +454,12 @@ pub async fn digest_once(s: &State) -> Result<()> {
             ("webhook_paused", true) => {
                 format!("Se pausó un webhook de {project} tras fallar muchas veces: {detail}")
             }
+            ("cleanup", false) => format!(
+                "{project} has {detail} suggestions to free space; review them under Cleanup"
+            ),
+            ("cleanup", true) => format!(
+                "{project} tiene {detail} sugerencias para liberar espacio; revísalas en Limpieza"
+            ),
             (_, false) => format!("{actor} changed something in {project}"),
             (_, true) => format!("{actor} cambió algo en {project}"),
         };

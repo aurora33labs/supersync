@@ -5124,6 +5124,24 @@
                   },
                   "show_support": {
                     "type": "boolean"
+                  },
+                  "cleanup": {
+                    "type": "object",
+                    "description": "Days behind cleanup suggestions (1–3650)",
+                    "properties": {
+                      "stale_days": {
+                        "type": "integer",
+                        "description": "In a discarded status, default 30"
+                      },
+                      "idle_days": {
+                        "type": "integer",
+                        "description": "100 MiB or more without changes, default 180"
+                      },
+                      "purge_days": {
+                        "type": "integer",
+                        "description": "In the trash, default 30"
+                      }
+                    }
                   }
                 }
               }
@@ -11768,6 +11786,200 @@
                       },
                       "display_name": {
                         "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{project}/cleanup": {
+      "get": {
+        "summary": "Cleanup suggestions: publications that could go to the trash and trashed ones that could be deleted for good (owners and editors). Nothing is changed.",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Suggestions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "to_trash": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "item_id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "discarded",
+                              "duplicate",
+                              "idle",
+                              "trashed"
+                            ]
+                          },
+                          "detail": {
+                            "type": "string"
+                          },
+                          "since": {
+                            "type": "integer",
+                            "description": "Unix seconds"
+                          },
+                          "bytes": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "to_purge": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "item_id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "discarded",
+                              "duplicate",
+                              "idle",
+                              "trashed"
+                            ]
+                          },
+                          "detail": {
+                            "type": "string"
+                          },
+                          "since": {
+                            "type": "integer",
+                            "description": "Unix seconds"
+                          },
+                          "bytes": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "purge_bytes": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{project}/cleanup/dismiss": {
+      "post": {
+        "summary": "Stop suggesting a publication for a while",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "item_id",
+                  "kind"
+                ],
+                "properties": {
+                  "item_id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "trash",
+                      "purge"
+                    ]
+                  },
+                  "days": {
+                    "type": "integer",
+                    "description": "1–3650, default 90"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Dismissed"
+          }
+        }
+      }
+    },
+    "/admin/cleanup": {
+      "get": {
+        "summary": "Projects with cleanup suggestions, most space first (administrators)",
+        "responses": {
+          "200": {
+            "description": "Projects",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "to_trash": {
+                        "type": "integer"
+                      },
+                      "to_purge": {
+                        "type": "integer"
+                      },
+                      "trash_bytes": {
+                        "type": "integer"
+                      },
+                      "purge_bytes": {
+                        "type": "integer"
                       }
                     }
                   }

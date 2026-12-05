@@ -1,4 +1,4 @@
-import { DoorOpen, FolderPen, FolderX, ImagePlus, Palette, Star, Trash2, UserCog, Users } from 'lucide-react';
+import { DoorOpen, FolderPen, FolderX, ImagePlus, Palette, Sparkles, Star, Trash2, UserCog, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useApp } from './context';
@@ -96,6 +96,16 @@ export function ProjectSettings({ project }: { project: Project }) {
             </div>
             <LinkButton to={`${paths.catalog(project.id)}?trash=1`}>{t('projectSettings.openTrash')}</LinkButton>
           </div>
+          {project.role !== 'reader' && (
+            <div className="list-row">
+              <Sparkles size={20} className="muted" />
+              <div className="list-row-main">
+                <strong>{t('cleanup.title')}</strong>
+                <span>{t('cleanup.description')}</span>
+              </div>
+              <LinkButton to={paths.cleanup(project.id)}>{t('cleanup.open')}</LinkButton>
+            </div>
+          )}
         </div>
       </section>
       <StorageCard project={project} />

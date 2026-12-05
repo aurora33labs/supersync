@@ -63,6 +63,7 @@ export type Route =
   | { name: 'project-settings'; project: string }
   | { name: 'catalog'; project: string }
   | { name: 'activity'; project: string }
+  | { name: 'cleanup'; project: string }
   | { name: 'new'; project: string }
   | { name: 'item'; project: string; item: string }
   | { name: 'edit'; project: string; item: string };
@@ -78,6 +79,7 @@ export function match(path: string): Route {
   const project = parts[1];
   if (parts.length === 2) return { name: 'catalog', project };
   if (parts[2] === 'activity') return { name: 'activity', project };
+  if (parts[2] === 'cleanup') return { name: 'cleanup', project };
   if (parts[2] === 'members') return { name: 'members', project };
   if (parts[2] === 'settings') return { name: 'project-settings', project };
   if (parts[2] === 'new') return { name: 'new', project };
@@ -93,6 +95,7 @@ const enc = encodeURIComponent;
 export const paths = {
   catalog: (p: string) => `/p/${enc(p)}`,
   activity: (p: string) => `/p/${enc(p)}/activity`,
+  cleanup: (p: string) => `/p/${enc(p)}/cleanup`,
   members: (p: string) => `/p/${enc(p)}/members`,
   projectSettings: (p: string) => `/p/${enc(p)}/settings`,
   settings: '/settings',

@@ -286,6 +286,11 @@ async fn main() -> anyhow::Result<()> {
                     if let Err(error) = admin::cleanup(&maintenance).await {
                         tracing::error!(%error, "maintenance failed");
                     }
+                    // Only a notice: suggestions are never acted on without a person.
+                    if let Err(error) = supersync_server::cleanup::notify_owners(&maintenance).await
+                    {
+                        tracing::error!(%error, "cleanup notices failed");
+                    }
                 }
             });
             supersync_server::backup::schedule(s.clone());

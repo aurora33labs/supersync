@@ -219,6 +219,13 @@ export interface Instance {
   email: boolean;
   /** Name of the single sign-on provider, when set up. */
   sso: string | null;
+  /** Days behind cleanup suggestions. */
+  cleanup: CleanupThresholds;
+}
+export interface CleanupThresholds {
+  stale_days: number;
+  idle_days: number;
+  purge_days: number;
 }
 
 export interface SearchHit {
@@ -327,4 +334,29 @@ export interface Identity {
   issuer: string;
   email: string | null;
   created_at: string;
+}
+
+export interface CleanupSuggestion {
+  item_id: string;
+  title: string;
+  kind: string;
+  reason: 'discarded' | 'duplicate' | 'idle' | 'trashed';
+  /** The status name, or the title of the original for duplicates. */
+  detail?: string;
+  /** Unix seconds since the reason applies. */
+  since: number;
+  bytes: number;
+}
+export interface CleanupSuggestions {
+  to_trash: CleanupSuggestion[];
+  to_purge: CleanupSuggestion[];
+  purge_bytes: number;
+}
+export interface CleanupProject {
+  project_id: string;
+  name: string;
+  to_trash: number;
+  to_purge: number;
+  trash_bytes: number;
+  purge_bytes: number;
 }

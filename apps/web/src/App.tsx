@@ -22,6 +22,7 @@ import { api, setUnauthorizedHandler } from './api';
 import { Activity } from './Activity';
 import { Admin } from './Admin';
 import { Catalog } from './Catalog';
+import { Cleanup } from './Cleanup';
 import { Composer } from './Composer';
 import { AppContext, useApp as useAppSafe, type AppState } from './context';
 import { Detail } from './Detail';
@@ -334,6 +335,8 @@ function Page({ route, project, projects, projectId }: { route: Route; project?:
       return <Catalog project={project} />;
     case 'activity':
       return <Activity project={project} />;
+    case 'cleanup':
+      return <Cleanup project={project} />;
     case 'members':
       return <Members project={project} />;
     case 'project-settings':
@@ -556,6 +559,7 @@ function Breadcrumbs({ route, project }: { route: Route; project?: Project }) {
   if (!project) return <span className="crumbs" />;
   const leaf: Partial<Record<Route['name'], string>> = {
     activity: t('nav.activity'),
+    cleanup: t('cleanup.title'),
     members: t('nav.members'),
     'project-settings': t('nav.projectSettings'),
     new: t('composer.new'),

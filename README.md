@@ -22,7 +22,7 @@ SuperSync is a private, versioned drop zone you run yourself. People upload file
 - **Previews for almost everything.** Images, PDF, Word, spreadsheets, Markdown (with math and Mermaid), source code, audio, video and 3D models — without downloading.
 - **Large, resumable uploads.** Chunked uploads with SHA-256 verification and deduplication. Drag, drop or paste.
 - **Work together.** Full-text search across projects, comments with @mentions, notifications (in the app and by email), public read-only links with expiry and passwords, ZIP downloads, moving between projects and tagging in bulk.
-- **AI-native.** A remote MCP endpoint (`/mcp`) gives agents 19 tools: search, read, publish notes, comment, move work through a workflow, upload and download files of any size without pushing bytes through the chat, and version-safe updates. Activity shows which agent did what.
+- **AI-native.** A remote MCP endpoint (`/mcp`) gives agents 20 tools: search, read, publish notes, comment, move work through a workflow, upload and download files of any size without pushing bytes through the chat, and version-safe updates. Activity shows which agent did what.
 - **Connects to your stack.** Signed webhooks per project, Prometheus metrics, JSON logs, single sign-on with any OpenID Connect provider.
 - **Simple to own.** One container, one SQLite file and a folder of blobs. Optional restic backups to S3-compatible storage. English and Spanish UI.
 - **Secure by default.** Argon2id passwords, optional two-step sign-in (TOTP), HttpOnly session cookies with CSRF protection, rate limits, strict CSP, single-use secrets stored only as hashes, an audit log, and per-project storage limits.

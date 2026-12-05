@@ -1,5 +1,5 @@
 import * as RMenu from '@radix-ui/react-dropdown-menu';
-import { AtSign, Bell, Crown, MessageSquare, Pencil, UserPlus, Webhook } from 'lucide-react';
+import { AtSign, Bell, Crown, MessageSquare, Pencil, Sparkles, UserPlus, Webhook } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
 import { when } from './format';
@@ -8,7 +8,7 @@ import { navigate, paths } from './router';
 import type { Notification } from './types';
 import { Button } from './ui';
 
-const ICONS = { comment: MessageSquare, mention: AtSign, revised: Pencil, added: UserPlus, role_changed: UserPlus, ownership: Crown, webhook_paused: Webhook } as const;
+const ICONS = { comment: MessageSquare, mention: AtSign, revised: Pencil, added: UserPlus, role_changed: UserPlus, ownership: Crown, webhook_paused: Webhook, cleanup: Sparkles } as const;
 const POLL_MS = 60_000;
 
 function text(n: Notification): string {
@@ -47,7 +47,7 @@ export function NotificationsButton() {
     if (!n.read) await api.readNotifications([n.id]).catch(() => {});
     load();
     if (n.project_id && n.item_id) navigate(paths.item(n.project_id, n.item_id));
-    else if (n.project_id) navigate(paths.catalog(n.project_id));
+    else if (n.project_id) navigate(n.kind === 'cleanup' ? paths.cleanup(n.project_id) : paths.catalog(n.project_id));
   }
   async function readAll() {
     await api.readNotifications().catch(() => {});
