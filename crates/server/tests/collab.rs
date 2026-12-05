@@ -914,7 +914,7 @@ async fn find_people_by_name_and_rename_accounts() {
         .ok("GET", &format!("/projects/{p}/members"), &olga, Value::Null)
         .await;
     assert!(members.to_string().contains("sortega"), "{members}");
-    s.login_as("sortega", "a-long-test-password").await;
+    s.login("sortega").await;
 
     // An administrator edits someone else's name, username and email.
     let users = s.ok("GET", "/admin/users", &root, Value::Null).await;
