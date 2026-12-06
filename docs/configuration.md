@@ -20,6 +20,7 @@ SuperSync is configured with environment variables (or the matching `supersync-s
 | `SUPERSYNC_ADMIN_USERNAME` / `SUPERSYNC_ADMIN_PASSWORD` | — | Create the first administrator at startup when there are no accounts yet (instead of the setup code). Remove them afterwards. |
 | `RUST_LOG` | `supersync_server=info,tower_http=info` | Log filter. |
 | `SUPERSYNC_LOG_FORMAT` | text | `json` writes one JSON object per line, for log collectors. Every request carries an `X-Request-Id` (kept from the proxy when present) that appears in its log lines. |
+| `AURORA_HEALTH_TOKEN` | — | Adds the individual checks to `GET /api/aurora/health` for requests with `Authorization: Bearer <token>`. Without it the endpoint only ever says `ok`, `degraded` or `down`. |
 | `SUPERSYNC_METRICS_TOKEN` | — | Turns on `GET /metrics` (Prometheus format: accounts, projects, publications, storage, free disk, unfinished uploads, responses by status) for requests with `Authorization: Bearer <token>`. Use at least 16 characters. |
 
 ## First administrator
@@ -132,6 +133,12 @@ HTTP and private or local addresses, for receivers inside your own network.
 - `GET /ready`: ready for traffic. Answers `503` with a reason when the database does not respond,
   the data folder is not writable or free space is below `SUPERSYNC_DISK_RESERVE`. The image's
   `HEALTHCHECK` uses it.
+- `GET /api/aurora/health`: internal state for an external monitor such as Aurora Status
+  (https://status.aurora33.org/healthcheck). Anyone gets `{"status": "ok" | "degraded" | "down"}`,
+  `503` only for `down` (the database does not answer). With `AURORA_HEALTH_TOKEN` it also lists the
+  checks: database, disk, storage budget, hourly maintenance, last backup, SMTP (probed at most once
+  a minute), failing webhooks and unfinished uploads, plus `version.commit` and `deployedAt`. Each
+  check has a three-second limit and nothing is written. Keep platform health checks on `/ready`.
 
 ## Security notes
 

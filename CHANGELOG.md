@@ -11,6 +11,10 @@ All notable changes are listed here. The project follows [semantic versioning](h
   Test-only: `zip` 9 and `vitest` 5. Dependabot now groups minor and major updates per ecosystem.
 
 ### Added
+- `GET /api/aurora/health` for external monitors in the Aurora Status format: overall `ok`,
+  `degraded` or `down` for anyone, and with `AURORA_HEALTH_TOKEN` the checks behind it (database,
+  disk, storage budget, hourly maintenance, last backup, SMTP, webhooks, uploads) and the deployed
+  commit. `/ready` stays the platform health check.
 - Projects get a look: a colour, one of 16 built-in abstract icons or a cover image (PNG, JPEG or
   WebP up to 5 MiB, stored resized and outside the project's storage). Owners set it under Project
   settings → Appearance; the home page is now a grid of project cards instead of jumping to the

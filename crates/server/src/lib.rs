@@ -7,6 +7,7 @@ pub mod cleanup;
 mod comments;
 mod content;
 pub mod guard;
+pub mod health;
 pub mod instance;
 pub mod mail;
 mod mcp;
@@ -60,6 +61,8 @@ pub struct Config {
     pub disk_reserve: u64,
     /// Bearer token for `GET /metrics`; `None` disables the endpoint.
     pub metrics_token: Option<String>,
+    /// Bearer token that adds the checks to `GET /api/aurora/health`; `None` never shows them.
+    pub health_token: Option<String>,
     /// Outgoing email; `None` turns email features off.
     pub smtp: Option<mail::Smtp>,
     /// Single sign-on through an OpenID Connect provider.
@@ -81,6 +84,7 @@ impl Config {
             client_ip_header: None,
             disk_reserve: 256 * 1024 * 1024,
             metrics_token: None,
+            health_token: None,
             smtp: None,
             oidc: None,
             default_locale: "en".into(),
@@ -103,6 +107,10 @@ pub struct App {
     pub started: std::time::Instant,
     /// The OpenID provider's discovery document, fetched on first use.
     pub oidc_discovery: tokio::sync::OnceCell<serde_json::Value>,
+    /// Unix time the hourly maintenance last finished; 0 until it first does.
+    pub maintenance_at: std::sync::atomic::AtomicI64,
+    /// Last SMTP probe for `/api/aurora/health`, reused for a minute.
+    pub smtp_probe: std::sync::Mutex<Option<(std::time::Instant, health::Check)>>,
 }
 pub type State = Arc<App>;
 
@@ -232,6 +240,8 @@ pub async fn open(config: Config) -> anyhow::Result<State> {
         responses: Default::default(),
         started: std::time::Instant::now(),
         oidc_discovery: Default::default(),
+        maintenance_at: Default::default(),
+        smtp_probe: Default::default(),
     }))
 }
 pub fn router(state: State) -> Router {
@@ -246,6 +256,7 @@ pub fn router(state: State) -> Router {
             }),
         )
         .route("/ready", get(ready))
+        .route("/api/aurora/health", get(health::aurora))
         .route("/metrics", get(metrics))
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/accept", post(auth::accept))

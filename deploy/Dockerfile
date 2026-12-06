@@ -13,6 +13,9 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 COPY apps/desktop/src-tauri ./apps/desktop/src-tauri
 COPY docs ./docs
+# Shown as version.commit in /api/aurora/health; optional.
+ARG SUPERSYNC_COMMIT=""
+ENV SUPERSYNC_COMMIT=$SUPERSYNC_COMMIT
 RUN cargo build --release --locked -p supersync-server
 
 FROM debian:bookworm-slim

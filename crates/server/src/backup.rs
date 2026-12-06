@@ -6,22 +6,27 @@
 use super::State;
 use std::time::Duration;
 
-fn configured() -> bool {
+pub(crate) fn configured() -> bool {
     let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.trim().is_empty());
     set("RESTIC_REPOSITORY")
         && (set("RESTIC_PASSWORD") || set("RESTIC_PASSWORD_FILE"))
         && !std::env::var("SUPERSYNC_BACKUP_SCHEDULE").is_ok_and(|v| v == "off")
 }
 
+/// Hours between copies, `SUPERSYNC_BACKUP_INTERVAL_HOURS` (default 24).
+pub(crate) fn interval_hours() -> u64 {
+    std::env::var("SUPERSYNC_BACKUP_INTERVAL_HOURS")
+        .ok()
+        .and_then(|h| h.parse().ok())
+        .filter(|h| *h > 0)
+        .unwrap_or(24)
+}
+
 pub fn schedule(s: State) {
     if !configured() {
         return;
     }
-    let hours: u64 = std::env::var("SUPERSYNC_BACKUP_INTERVAL_HOURS")
-        .ok()
-        .and_then(|h| h.parse().ok())
-        .filter(|h| *h > 0)
-        .unwrap_or(24);
+    let hours = interval_hours();
     tracing::info!(hours, "scheduled backups enabled");
     tokio::spawn(async move {
         // Let the server settle after a deploy before the first copy.

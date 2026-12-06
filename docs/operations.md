@@ -4,6 +4,8 @@
 
 - `GET /health` — process is up, with the version.
 - `GET /ready` — the database answers (used by Docker and Railway health checks).
+- `GET /api/aurora/health` — the checks behind it, for an external monitor (`AURORA_HEALTH_TOKEN`;
+  see [configuration](configuration.md#health-checks)). It never restarts anything.
 - **Admin → Overview** shows the storage budget, free disk, pending uploads and the last backup.
 
 Logs include HTTP method, path and status — never request bodies, file contents or credentials.

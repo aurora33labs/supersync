@@ -43,6 +43,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: SUPERSYNC_COMMIT=${{ github.sha }}
           sbom: true
           provenance: mode=max
           cache-from: type=gha

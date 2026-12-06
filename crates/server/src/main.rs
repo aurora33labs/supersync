@@ -37,6 +37,9 @@ struct Args {
     /// Bearer token that unlocks `GET /metrics` (Prometheus); unset keeps the endpoint off.
     #[arg(long, env = "SUPERSYNC_METRICS_TOKEN", hide_env_values = true)]
     metrics_token: Option<String>,
+    /// Bearer token that adds the checks to `GET /api/aurora/health` (Aurora Status).
+    #[arg(long, env = "AURORA_HEALTH_TOKEN", hide_env_values = true)]
+    aurora_health_token: Option<String>,
     /// Outgoing mail server: `smtps://user:pass@host:465` or `smtp://user:pass@host:587?tls=required`.
     #[arg(long, env = "SUPERSYNC_SMTP_URL", hide_env_values = true)]
     smtp_url: Option<String>,
@@ -184,6 +187,7 @@ async fn main() -> anyhow::Result<()> {
     cfg.default_locale = args.default_locale.trim().to_lowercase();
     cfg.web_dir = args.web_dir.filter(|d| d.join("index.html").is_file());
     cfg.metrics_token = args.metrics_token.filter(|t| t.len() >= 16);
+    cfg.health_token = args.aurora_health_token.filter(|t| !t.trim().is_empty());
     cfg.smtp = match (
         args.smtp_url.filter(|u| !u.is_empty()),
         args.smtp_from.filter(|f| !f.is_empty()),
@@ -283,8 +287,12 @@ async fn main() -> anyhow::Result<()> {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
                 loop {
                     interval.tick().await;
-                    if let Err(error) = admin::cleanup(&maintenance).await {
-                        tracing::error!(%error, "maintenance failed");
+                    match admin::cleanup(&maintenance).await {
+                        Ok(_) => maintenance.maintenance_at.store(
+                            chrono::Utc::now().timestamp(),
+                            std::sync::atomic::Ordering::Relaxed,
+                        ),
+                        Err(error) => tracing::error!(%error, "maintenance failed"),
                     }
                     // Only a notice: suggestions are never acted on without a person.
                     if let Err(error) = supersync_server::cleanup::notify_owners(&maintenance).await
