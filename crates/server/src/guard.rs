@@ -258,6 +258,21 @@ pub fn password_ok(s: &State, ip: &ClientIp, username: &str) {
     s.limits
         .clear(&format!("pw:{}:{}", ip.bucket(), username.to_lowercase()));
 }
+/// Wrong second-factor codes per account, whatever the challenge or address. Each correct password
+/// opens a fresh challenge with its own five tries, and a correct password clears the address
+/// counters, so only this cap stops someone who knows the password from guessing codes. Nothing
+/// but time resets it.
+const MFA_FAILURES: u32 = 10;
+const MFA_WINDOW: i64 = 900;
+pub fn mfa_blocked(s: &State, user: &str) -> bool {
+    s.limits.blocked(&format!("mfa-user:{user}"))
+}
+pub fn mfa_failed(s: &State, user: &str) {
+    // `hit` refuses once past `max`, so `max` is the last failure still allowed.
+    let _ = s
+        .limits
+        .hit(format!("mfa-user:{user}"), MFA_FAILURES - 1, MFA_WINDOW);
+}
 /// Endpoints that take a secret code (invites, resets, setup): generous for people, useless for guessing.
 pub fn code_attempt(s: &State, ip: &ClientIp, purpose: &str) -> Result<()> {
     s.limits
@@ -331,6 +346,16 @@ mod tests {
         }
         assert!(l.windows.lock().unwrap().len() <= LIMITER_CAPACITY);
         assert!(l.hit("attacker".into(), 3, 300).is_err());
+    }
+    #[test]
+    fn mfa_failures_block_after_ten() {
+        let l = Limiter::default();
+        for _ in 0..MFA_FAILURES - 1 {
+            let _ = l.hit("m".into(), MFA_FAILURES - 1, MFA_WINDOW);
+            assert!(!l.blocked("m"));
+        }
+        let _ = l.hit("m".into(), MFA_FAILURES - 1, MFA_WINDOW);
+        assert!(l.blocked("m"));
     }
     #[test]
     fn address_ranges() {

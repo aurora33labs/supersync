@@ -1,6 +1,6 @@
 //! Email over SMTP (optional): address verification, "forgot password" links and a digest of
 //! notifications. Without `SUPERSYNC_SMTP_URL` all of it stays off and the web app hides it.
-use super::auth::Caller;
+use super::auth::{Caller, check_password};
 use super::guard::{self, ClientIp};
 use super::*;
 use axum::extract::State as ExtractState;
@@ -94,9 +94,12 @@ pub(crate) async fn send(s: &State, to: &str, subject: &str, text: String) -> Re
 #[derive(Deserialize)]
 pub struct EmailInput {
     pub email: Option<String>,
+    /// Needed for any change; resending the link to an address already on the account doesn't.
+    pub current_password: Option<String>,
 }
 /// `POST /api/v1/me/email`: sets (or clears) your address and emails a link to verify it. A
-/// verified address is only replaced once the new one is verified.
+/// verified address is only replaced once the new one is verified. Changing it needs the password,
+/// since the address can then reset it.
 pub async fn set_email(
     ExtractState(s): ExtractState<State>,
     ip: ClientIp,
@@ -109,6 +112,17 @@ pub async fn set_email(
         .as_deref()
         .map(str::trim)
         .filter(|e| !e.is_empty());
+    let (current, verified, pending): (Option<String>, bool, Option<String>) =
+        sqlx::query_as("SELECT email,email_verified,pending_email FROM users WHERE id=?")
+            .bind(&caller.user)
+            .fetch_one(&s.db)
+            .await?;
+    let resend = email.is_some()
+        && (email == pending.as_deref() || (!verified && email == current.as_deref()));
+    if !resend {
+        let password = input.current_password.as_deref().unwrap_or_default();
+        check_password(&s, &ip, &caller, password).await?;
+    }
     let Some(email) = email else {
         sqlx::query("UPDATE users SET email=NULL,email_verified=0,pending_email=NULL WHERE id=?")
             .bind(&caller.user)
@@ -134,11 +148,6 @@ pub async fn set_email(
     guard::code_attempt(&s, &ip, "email")?;
     let code = secret();
     let url = link(&s, &format!("/verify#{code}"))?;
-    let (current, verified): (Option<String>, bool) =
-        sqlx::query_as("SELECT email,email_verified FROM users WHERE id=?")
-            .bind(&caller.user)
-            .fetch_one(&s.db)
-            .await?;
     if verified && current.as_deref() == Some(email) {
         cancel(&s, &caller.user).await?;
         return Ok(StatusCode::NO_CONTENT);
@@ -410,7 +419,13 @@ pub fn schedule(s: State) {
     });
 }
 pub async fn digest_once(s: &State) -> Result<()> {
-    let rows = sqlx::query("SELECT n.id,n.user_id,n.kind,n.detail,n.item_id,n.project_id,u.email,u.email_verified,u.notify_email,u.disabled,p.name AS project_name,a.display_name AS actor,(SELECT r.title FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head WHERE i.id=n.item_id) AS title FROM notifications n JOIN users u ON u.id=n.user_id LEFT JOIN projects p ON p.id=n.project_id LEFT JOIN users a ON a.id=n.actor_id WHERE n.emailed=0 AND n.read_at IS NULL ORDER BY n.user_id,n.created_at LIMIT 500")
+    // Current names only while the recipient can still see the project, as in the inbox.
+    let rows = sqlx::query(
+        "SELECT n.id,n.user_id,n.kind,n.detail,n.item_id,n.project_id,u.email,u.email_verified,u.notify_email,u.disabled,a.display_name AS actor,\
+         (SELECT p.name FROM projects p WHERE p.id=n.project_id AND (u.admin=1 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id=p.id AND m.user_id=n.user_id))) AS project_name,\
+         (SELECT r.title FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head WHERE i.id=n.item_id AND (u.admin=1 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id=i.project_id AND m.user_id=n.user_id))) AS title \
+         FROM notifications n JOIN users u ON u.id=n.user_id LEFT JOIN users a ON a.id=n.actor_id WHERE n.emailed=0 AND n.read_at IS NULL ORDER BY n.user_id,n.created_at LIMIT 500",
+    )
         .fetch_all(&s.db)
         .await?;
     if rows.is_empty() {

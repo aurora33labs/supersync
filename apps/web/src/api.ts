@@ -124,12 +124,13 @@ export const api = {
   loginCode: (challenge: string, code: string) => request<Session>('POST', '/auth/mfa', { json: { challenge, code } }),
   forgot: (login: string) => request<void>('POST', '/auth/forgot', { json: { login } }),
   verifyEmail: (code: string) => request<void>('POST', '/auth/verify-email', { json: { code } }),
-  setEmail: (email: string | null) => request<void>('POST', '/me/email', { json: { email } }),
+  /** Changing the address needs the password; resending the link to the same one doesn't. */
+  setEmail: (email: string | null, current_password?: string) => request<void>('POST', '/me/email', { json: { email, current_password: current_password ?? null } }),
   cancelEmail: () => request<void>('DELETE', '/me/email'),
   searchUsers: (q: string, signal?: AbortSignal) => request<UserMatch[]>('GET', `/users?q=${enc(q)}`, { signal }),
   setNotifyEmail: (notify_email: boolean) => request<Me>('PATCH', '/me', { json: { notify_email } }),
-  totpSetup: () => request<{ secret: string; uri: string; qr_svg: string }>('POST', '/me/totp/setup'),
-  totpEnable: (code: string) => request<{ recovery_codes: string[] }>('POST', '/me/totp/enable', { json: { code } }),
+  totpSetup: (password: string) => request<{ secret: string; uri: string; qr_svg: string }>('POST', '/me/totp/setup', { json: { password } }),
+  totpEnable: (password: string, code: string) => request<{ recovery_codes: string[] }>('POST', '/me/totp/enable', { json: { password, code } }),
   totpDisable: (password: string, code: string) => request<void>('POST', '/me/totp/disable', { json: { password, code } }),
   totpRecovery: (password: string) => request<{ recovery_codes: string[] }>('POST', '/me/totp/recovery', { json: { password } }),
   identities: () => request<Identity[]>('GET', '/me/identities'),
@@ -146,8 +147,9 @@ export const api = {
   createShare: (item: string, input: { version: number | null; days: number | null; password: string | null }) =>
     request<{ id: string; token: string; expires_at: number | null }>('POST', `/items/${enc(item)}/shares`, { json: input }),
   revokeShare: (id: string) => request<void>('DELETE', `/shares/${enc(id)}`),
+  // The key goes in a header, not the address, so it stays out of logs and history.
   publicShare: (token: string, access?: string) =>
-    request<SharedItem>('GET', `/public/shares/${enc(token)}${access ? `?access=${enc(access)}` : ''}`),
+    request<SharedItem>('GET', `/public/shares/${enc(token)}`, { headers: access ? { 'X-Share-Access': access } : undefined }),
   unlockShare: (token: string, password: string) => request<{ access: string; expires_at: number }>('POST', `/public/shares/${enc(token)}/unlock`, { json: { password } }),
   comments: (item: string) => request<Comment[]>('GET', `/items/${enc(item)}/comments`),
   addComment: (item: string, body: string) => request<Comment>('POST', `/items/${enc(item)}/comments`, { json: { body } }),

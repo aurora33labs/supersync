@@ -57,39 +57,56 @@ async fn provider() -> (String, Provider) {
     (url, p)
 }
 
-/// Starts sign-in, plays the provider's part, and returns the callback's answer.
-async fn sign_in(
-    s: &Server,
-    p: &Provider,
-    subject: &str,
-    start: &str,
-    token: Option<&str>,
-) -> reqwest::Response {
-    let http = reqwest::Client::builder()
+fn no_redirects() -> reqwest::Client {
+    reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap();
-    let authorize = if let Some(token) = token {
-        let r: Value = http
-            .post(format!("{}/api/v1{start}", s.url))
+        .unwrap()
+}
+/// Starts sign-in: the provider's address and the cookie that ties it to this browser.
+async fn authorize(s: &Server, start: &str, token: Option<&str>) -> (String, String) {
+    let http = no_redirects();
+    let r = if let Some(token) = token {
+        http.post(format!("{}/api/v1{start}", s.url))
             .bearer_auth(token)
             .send()
             .await
             .unwrap()
-            .json()
-            .await
-            .unwrap();
-        r["url"].as_str().unwrap().to_string()
     } else {
-        let r = http
-            .get(format!("{}/api/v1{start}", s.url))
+        http.get(format!("{}/api/v1{start}", s.url))
             .send()
             .await
-            .unwrap();
+            .unwrap()
+    };
+    let cookie = r.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(
+        cookie.starts_with("ss_oidc=")
+            && cookie.contains("HttpOnly")
+            && cookie.contains("SameSite=Lax")
+            && cookie.contains("Path=/api/v1/auth/oidc/callback"),
+        "{cookie}"
+    );
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    let url = if token.is_some() {
+        r.json::<Value>().await.unwrap()["url"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    } else {
         assert_eq!(r.status(), StatusCode::FOUND);
         r.headers()["location"].to_str().unwrap().to_string()
     };
-    let url = reqwest::Url::parse(&authorize).unwrap();
+    (url, cookie)
+}
+/// Plays the provider's part and returns the callback's answer, sent with `cookie`.
+async fn come_back(
+    s: &Server,
+    p: &Provider,
+    subject: &str,
+    authorize: &str,
+    cookie: Option<&str>,
+) -> reqwest::Response {
+    let url = reqwest::Url::parse(authorize).unwrap();
     let param = |k: &str| {
         url.query_pairs()
             .find(|(n, _)| n == k)
@@ -100,14 +117,26 @@ async fn sign_in(
     assert_eq!(param("code_challenge_method"), "S256");
     *p.nonce.lock().unwrap() = param("nonce");
     *p.subject.lock().unwrap() = subject.into();
-    http.get(format!(
+    let mut r = no_redirects().get(format!(
         "{}/api/v1/auth/oidc/callback?code=abc&state={}",
         s.url,
         param("state")
-    ))
-    .send()
-    .await
-    .unwrap()
+    ));
+    if let Some(cookie) = cookie {
+        r = r.header("cookie", cookie);
+    }
+    r.send().await.unwrap()
+}
+/// Starts sign-in, plays the provider's part, and returns the callback's answer.
+async fn sign_in(
+    s: &Server,
+    p: &Provider,
+    subject: &str,
+    start: &str,
+    token: Option<&str>,
+) -> reqwest::Response {
+    let (url, cookie) = authorize(s, start, token).await;
+    come_back(s, p, subject, &url, Some(&cookie)).await
 }
 
 #[tokio::test]
@@ -153,6 +182,135 @@ async fn single_sign_on_links_and_creates_accounts() {
     .await;
     let r = sign_in(&s, &p, "sam-1", "/auth/oidc/start", None).await;
     assert_eq!(r.headers()["location"], "/?sso_error=sso_unlinked");
+}
+
+#[tokio::test]
+async fn single_sign_on_is_bound_to_the_browser_that_started_it() {
+    let (issuer, p) = provider().await;
+    let s = server_with(|c| {
+        c.public_url = Some("http://localhost:9".into());
+        c.oidc = Some(OidcConfig {
+            issuer,
+            client_id: "supersync".into(),
+            client_secret: "secret".into(),
+            name: "Example ID".into(),
+            auto_create: false,
+            allowed_domains: vec![],
+            scopes: "openid email profile".into(),
+        });
+    })
+    .await;
+    let mallory = s.account("mallory").await;
+    let r = sign_in(&s, &p, "mallory-1", "/me/identities", Some(&mallory)).await;
+    assert_eq!(r.headers()["location"], "/settings?tab=security&sso=linked");
+    // Login CSRF: Mallory signs in at the provider and sends the callback link to Sam. Sam's
+    // browser has no cookie from that start, or one from a sign-in of its own: no session.
+    let (url, mallory_cookie) = authorize(&s, "/auth/oidc/start", None).await;
+    let (_, sam_cookie) = authorize(&s, "/auth/oidc/start", None).await;
+    for cookie in [None, Some(sam_cookie.as_str())] {
+        let r = come_back(&s, &p, "mallory-1", &url, cookie).await;
+        assert_eq!(r.headers()["location"], "/?sso_error=sso_expired");
+        let cookies: Vec<&str> = r
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|c| c.to_str().unwrap())
+            .collect();
+        assert!(cookies.iter().all(|c| !c.starts_with("ss_session=")));
+        assert!(
+            cookies.iter().any(|c| c.starts_with("ss_oidc=;")),
+            "the browser cookie is cleared"
+        );
+    }
+    // In the browser that started it, the same sign-in still completes.
+    let r = come_back(&s, &p, "mallory-1", &url, Some(&mallory_cookie)).await;
+    assert_eq!(r.headers()["location"], "/");
+
+    // Each start stores a state, so it is rate limited per address.
+    let mut limited = false;
+    for _ in 0..40 {
+        let r = no_redirects()
+            .get(format!("{}/api/v1/auth/oidc/start", s.url))
+            .send()
+            .await
+            .unwrap();
+        if r.headers()["location"] == "/?sso_error=rate_limited" {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited);
+}
+
+fn totp(secret_b32: &str, offset: i64) -> String {
+    use hmac::Mac;
+    let secret = data_encoding::BASE32_NOPAD
+        .decode(secret_b32.as_bytes())
+        .unwrap();
+    let step = (chrono::Utc::now().timestamp() / 30 + offset) as u64;
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&secret).unwrap();
+    mac.update(&step.to_be_bytes());
+    let h = mac.finalize().into_bytes();
+    let o = (h[19] & 0xf) as usize;
+    format!(
+        "{:06}",
+        u32::from_be_bytes([h[o] & 0x7f, h[o + 1], h[o + 2], h[o + 3]]) % 1_000_000
+    )
+}
+
+#[tokio::test]
+async fn single_sign_on_still_asks_for_the_second_step() {
+    let (issuer, p) = provider().await;
+    let s = server_with(|c| {
+        c.public_url = Some("http://localhost:9".into());
+        c.oidc = Some(OidcConfig {
+            issuer,
+            client_id: "supersync".into(),
+            client_secret: "secret".into(),
+            name: "Example ID".into(),
+            auto_create: false,
+            allowed_domains: vec![],
+            scopes: "openid email profile".into(),
+        });
+    })
+    .await;
+    let sam = s.account("sam").await;
+    let r = sign_in(&s, &p, "sam-1", "/me/identities", Some(&sam)).await;
+    assert_eq!(r.headers()["location"], "/settings?tab=security&sso=linked");
+    let password = json!({"password":"a-long-test-password"});
+    let secret = s.ok("POST", "/me/totp/setup", &sam, password).await["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.ok(
+        "POST",
+        "/me/totp/enable",
+        &sam,
+        json!({"password":"a-long-test-password","code":totp(&secret, 0)}),
+    )
+    .await;
+    // The provider stands in for the password only: the browser comes back to the code screen.
+    let r = sign_in(&s, &p, "sam-1", "/auth/oidc/start", None).await;
+    let location = r.headers()["location"].to_str().unwrap().to_string();
+    let challenge = location
+        .strip_prefix("/#sso_mfa=")
+        .unwrap_or_else(|| panic!("{location}"));
+    assert!(
+        r.headers()
+            .get_all("set-cookie")
+            .iter()
+            .all(|c| !c.to_str().unwrap().starts_with("ss_session=")),
+        "no session before the code"
+    );
+    let session = s
+        .ok(
+            "POST",
+            "/auth/mfa",
+            "",
+            json!({"challenge":challenge,"code":totp(&secret, 1)}),
+        )
+        .await;
+    assert!(session["token"].as_str().unwrap().starts_with("ss_ses_"));
 }
 
 #[tokio::test]
@@ -277,14 +435,29 @@ async fn email_verification_forgot_password_and_digests() {
     );
     let sam = s.account("sam").await;
     let (status, _) = s
-        .call("POST", "/me/email", &sam, json!({"email":"not-an-address"}))
+        .call(
+            "POST",
+            "/me/email",
+            &sam,
+            json!({"email":"not-an-address","current_password":"a-long-test-password"}),
+        )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A stolen session alone can't point the account at another address.
+    for body in [
+        json!({"email":"thief@example.com"}),
+        json!({"email":"thief@example.com","current_password":"not-the-password"}),
+        json!({"email":null}),
+    ] {
+        let (status, body) = s.call("POST", "/me/email", &sam, body).await;
+        assert_eq!(body["code"], "wrong_password", "{status}");
+    }
+    assert!(inbox.lock().unwrap().is_empty());
     s.ok(
         "POST",
         "/me/email",
         &sam,
-        json!({"email":"sam@example.com"}),
+        json!({"email":"sam@example.com","current_password":"a-long-test-password"}),
     )
     .await;
     let mail = inbox.lock().unwrap().pop().unwrap();
@@ -406,7 +579,7 @@ async fn a_new_email_takes_over_only_once_verified() {
         "POST",
         "/me/email",
         &sam,
-        json!({"email":"old@example.com"}),
+        json!({"email":"old@example.com","current_password":"a-long-test-password"}),
     )
     .await;
     let code = link_in(&inbox.lock().unwrap().pop().unwrap(), "verify");
@@ -418,7 +591,7 @@ async fn a_new_email_takes_over_only_once_verified() {
         "POST",
         "/me/email",
         &sam,
-        json!({"email":"new@example.com"}),
+        json!({"email":"new@example.com","current_password":"a-long-test-password"}),
     )
     .await;
     let mail = inbox.lock().unwrap().pop().unwrap();
@@ -427,6 +600,15 @@ async fn a_new_email_takes_over_only_once_verified() {
     assert_eq!(me["email"], "old@example.com");
     assert_eq!(me["email_verified"], true);
     assert_eq!(me["pending_email"], "new@example.com");
+    // Sending the link again to the pending address changes nothing, so it needs no password.
+    s.ok(
+        "POST",
+        "/me/email",
+        &sam,
+        json!({"email":"new@example.com"}),
+    )
+    .await;
+    let mail = inbox.lock().unwrap().pop().unwrap();
 
     // Cancelling drops the pending address and its link.
     s.ok("DELETE", "/me/email", &sam, Value::Null).await;
@@ -445,7 +627,7 @@ async fn a_new_email_takes_over_only_once_verified() {
         "POST",
         "/me/email",
         &sam,
-        json!({"email":"new@example.com"}),
+        json!({"email":"new@example.com","current_password":"a-long-test-password"}),
     )
     .await;
     let code = link_in(&inbox.lock().unwrap().pop().unwrap(), "verify");

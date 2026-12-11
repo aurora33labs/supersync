@@ -250,16 +250,24 @@ pub async fn delete(
 pub struct NotificationQuery {
     pub unread: Option<bool>,
 }
-/// `GET /api/v1/notifications`: the latest 50 and how many are unread.
+/// `GET /api/v1/notifications`: the latest 50 and how many are unread. Names are current, so they
+/// show only while the recipient can still see the project (it may have lost access, or the item
+/// may have moved to another project); otherwise they are left out.
 pub async fn notifications(
     ExtractState(s): ExtractState<State>,
     caller: Caller,
     Query(q): Query<NotificationQuery>,
 ) -> Result<Json<serde_json::Value>> {
     caller.human()?;
-    let rows = sqlx::query("SELECT n.*,p.name AS project_name,a.display_name AS actor,(SELECT r.title FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head WHERE i.id=n.item_id) AS item_title FROM notifications n LEFT JOIN projects p ON p.id=n.project_id LEFT JOIN users a ON a.id=n.actor_id WHERE n.user_id=? AND (? IS NOT 1 OR n.read_at IS NULL) ORDER BY n.created_at DESC LIMIT 50")
+    let rows = sqlx::query(
+        "SELECT n.*,a.display_name AS actor,\
+         (SELECT p.name FROM projects p WHERE p.id=n.project_id AND (?3 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id=p.id AND m.user_id=n.user_id))) AS project_name,\
+         (SELECT r.title FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head WHERE i.id=n.item_id AND (?3 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id=i.project_id AND m.user_id=n.user_id))) AS item_title \
+         FROM notifications n LEFT JOIN users a ON a.id=n.actor_id WHERE n.user_id=?1 AND (?2 IS NOT 1 OR n.read_at IS NULL) ORDER BY n.created_at DESC LIMIT 50",
+    )
         .bind(&caller.user)
         .bind(q.unread.unwrap_or(false))
+        .bind(caller.sees_all())
         .fetch_all(&s.db)
         .await?;
     let unread: i64 = sqlx::query_scalar(

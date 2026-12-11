@@ -25,8 +25,9 @@ export function OAuthConsent({ me, instance }: { me: Me; instance: Instance }) {
   const [error, setError] = useState<unknown>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState('');
-  const [scope, setScope] = useState<'write' | 'read'>('write');
-  const [share, setShare] = useState(true);
+  // Least privilege by default: people widen it on purpose.
+  const [scope, setScope] = useState<'write' | 'read'>('read');
+  const [share, setShare] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {

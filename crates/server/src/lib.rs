@@ -685,11 +685,21 @@ pub fn router(state: State) -> Router {
                     .get("x-request-id")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
-                tracing::info_span!("request", method = %request.method(), uri = %request.uri().path(), request_id = %id)
+                tracing::info_span!("request", method = %request.method(), uri = %log_path(request.uri().path()), request_id = %id)
             },
         ),
     )
     .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+}
+/// The request path for logs, with public link tokens (which grant access) blanked out.
+fn log_path(path: &str) -> std::borrow::Cow<'_, str> {
+    for prefix in ["/s/", "/api/v1/public/shares/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let tail = rest.find('/').map_or("", |i| &rest[i..]);
+            return format!("{prefix}***{tail}").into();
+        }
+    }
+    path.into()
 }
 /// Cross-origin access for bearer-token endpoints (browsers never send cookies with it).
 fn open_cors() -> tower_http::cors::CorsLayer {
@@ -894,4 +904,17 @@ pub struct Restore {
 pub struct TokenResult {
     pub token: String,
     pub expires_at: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn share_tokens_stay_out_of_logs() {
+        assert_eq!(super::log_path("/s/abc123"), "/s/***");
+        assert_eq!(
+            super::log_path("/api/v1/public/shares/abc123/files/a.png/thumbnail"),
+            "/api/v1/public/shares/***/files/a.png/thumbnail"
+        );
+        assert_eq!(super::log_path("/api/v1/items/x"), "/api/v1/items/x");
+    }
 }

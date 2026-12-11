@@ -39,15 +39,22 @@ pub(crate) async fn reset_link(s: &State, user: &str) -> Result<String> {
     Ok(new_reset(s, user).await?.token)
 }
 /// One-hour code that sets a new password through `/auth/reset`.
+/// Only the newest code works: asking again cancels the ones sent before.
 async fn new_reset(s: &State, user: &str) -> Result<TokenResult> {
     let token = secret();
     let expiry = Utc::now().timestamp() + 3600;
+    let mut tx = s.db.begin().await?;
+    sqlx::query("DELETE FROM reset_codes WHERE user_id=?")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO reset_codes VALUES (?,?,?)")
         .bind(hash(&token))
         .bind(user)
         .bind(expiry)
-        .execute(&s.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(TokenResult {
         token,
         expires_at: expiry,

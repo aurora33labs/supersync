@@ -43,7 +43,12 @@ export function LanguageMenu() {
 export function Login({ instance, onLogin }: { instance: Instance; onLogin: () => void }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [challenge, setChallenge] = useState<string | null>(null);
+  const [challenge, setChallenge] = useState<string | null>(() => {
+    // Single sign-on into an account with two-step sign-in comes back with a challenge in the fragment.
+    const sso = new URLSearchParams(location.hash.slice(1)).get('sso_mfa');
+    if (sso) history.replaceState(null, '', '/');
+    return sso;
+  });
   const [code, setCode] = useState('');
   const [error, setError] = useState(() => {
     // Single sign-on sends people back here with a reason when it can't sign them in.

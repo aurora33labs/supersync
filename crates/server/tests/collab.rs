@@ -604,7 +604,14 @@ fn code(secret_b32: &str, offset: i64) -> String {
 async fn two_step_sign_in() {
     let s = server().await;
     let sam = s.account("sam").await;
-    let setup = s.ok("POST", "/me/totp/setup", &sam, Value::Null).await;
+    let setup = s
+        .ok(
+            "POST",
+            "/me/totp/setup",
+            &sam,
+            json!({"password":"a-long-test-password"}),
+        )
+        .await;
     let secret = setup["secret"].as_str().unwrap().to_string();
     assert!(
         setup["qr_svg"].as_str().unwrap().starts_with("<?xml")
@@ -617,7 +624,12 @@ async fn two_step_sign_in() {
             .starts_with("otpauth://totp/SuperSync:sam?secret=")
     );
     let (status, _) = s
-        .call("POST", "/me/totp/enable", &sam, json!({"code":"000000"}))
+        .call(
+            "POST",
+            "/me/totp/enable",
+            &sam,
+            json!({"password":"a-long-test-password","code":"000000"}),
+        )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let enabled = s
@@ -625,7 +637,7 @@ async fn two_step_sign_in() {
             "POST",
             "/me/totp/enable",
             &sam,
-            json!({"code": code(&secret, 0)}),
+            json!({"password":"a-long-test-password","code": code(&secret, 0)}),
         )
         .await;
     let recovery: Vec<String> = serde_json::from_value(enabled["recovery_codes"].clone()).unwrap();
