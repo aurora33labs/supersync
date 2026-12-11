@@ -498,21 +498,31 @@ pub async fn drop_download(
     .await
 }
 
+/// Largest side and decoding memory for an image shown to the model. Both sit near the
+/// thumbnail limits: the container has little memory, and the model downsizes anyway.
+const VIEW_MAX_SIDE: u32 = 8192;
+const VIEW_MAX_ALLOC: u64 = 128 * 1024 * 1024;
 /// An image re-encoded as JPEG no larger than `max` pixels a side, with its original size.
 async fn jpeg(s: &State, path: std::path::PathBuf, max: u32) -> Result<(Vec<u8>, u32, u32)> {
     let permit = s
-        .thumbnails
+        .mcp_images
         .clone()
         .acquire_owned()
         .await
         .map_err(|_| Error::bad("The server is shutting down"))?;
+    let too_large = || {
+        Error::bad(format!(
+            "The image is too large to show here (over {VIEW_MAX_SIDE} px a side or too many pixels). Use public_file_link or download_link instead"
+        ))
+    };
+    let unreadable = || Error::bad("The image could not be read");
     tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<u8>, u32, u32)> {
         let _permit = permit;
         let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
         let mut limits = image::Limits::default();
-        limits.max_image_width = Some(12_000);
-        limits.max_image_height = Some(12_000);
-        limits.max_alloc = Some(512 * 1024 * 1024);
+        limits.max_image_width = Some(VIEW_MAX_SIDE);
+        limits.max_image_height = Some(VIEW_MAX_SIDE);
+        limits.max_alloc = Some(VIEW_MAX_ALLOC);
         reader.limits(limits);
         let mut img = reader.decode()?;
         let (width, height) = (img.width(), img.height());
@@ -525,8 +535,11 @@ async fn jpeg(s: &State, path: std::path::PathBuf, max: u32) -> Result<(Vec<u8>,
         Ok((out, width, height))
     })
     .await
-    .map_err(|_| Error::bad("The image could not be read"))?
-    .map_err(|_| Error::bad("The image could not be read"))
+    .map_err(|_| unreadable())?
+    .map_err(|e| match e.downcast_ref::<image::ImageError>() {
+        Some(image::ImageError::Limits(_)) => too_large(),
+        _ => unreadable(),
+    })
 }
 /// An attachment as content the model can see: images re-encoded small enough, or text.
 async fn view(s: &State, c: &Caller, p: &FileArgs) -> Result<Vec<ContentBlock>> {

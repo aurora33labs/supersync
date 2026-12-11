@@ -95,7 +95,10 @@ pub struct App {
     pub db: SqlitePool,
     pub config: Config,
     pub writes: Mutex<()>,
+    /// Decodes for thumbnails; photos above ~16 MP take every permit. See `transfers`.
     pub thumbnails: Arc<Semaphore>,
+    /// MCP image views decode separately, so an assistant can't starve the web previews.
+    pub mcp_images: Arc<Semaphore>,
     pub password_jobs: Arc<Semaphore>,
     pub limits: guard::Limiter,
     /// Serialises work on one upload (chunks, finish) without blocking the whole instance.
@@ -232,7 +235,8 @@ pub async fn open(config: Config) -> anyhow::Result<State> {
         db,
         config,
         writes: Mutex::new(()),
-        thumbnails: Arc::new(Semaphore::new(1)),
+        thumbnails: Arc::new(Semaphore::new(transfers::thumbnail_permits())),
+        mcp_images: Arc::new(Semaphore::new(1)),
         password_jobs: Arc::new(Semaphore::new(2)),
         limits: guard::Limiter::default(),
         upload_locks: KeyedLocks::default(),

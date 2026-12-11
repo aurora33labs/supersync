@@ -23,19 +23,27 @@ pub fn blob_path(s: &State, project: &str, sha: &str) -> PathBuf {
 pub(crate) fn partial_path(s: &State, upload: &str) -> PathBuf {
     s.config.data_dir.join("uploads").join(upload)
 }
-/// Streaming SHA-256 of a file on disk.
+/// Streaming SHA-256 of a file on disk. Runs on the blocking pool: hashing a large file would
+/// otherwise hold an async worker (and the request's timeout) for as long as it takes.
 pub(crate) async fn hash_file(path: &std::path::Path) -> Result<String> {
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0; CHUNK_SIZE];
-    loop {
-        let n = file.read(&mut buffer).await?;
-        if n == 0 {
-            break;
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(path)?;
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0; CHUNK_SIZE];
+        loop {
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buffer[..n]);
         }
-        digest.update(&buffer[..n]);
-    }
-    Ok(hex::encode(digest.finalize()))
+        Ok(hex::encode(digest.finalize()))
+    })
+    .await
+    .map_err(|_| Error::bad("The file could not be verified"))?
+    .map_err(Into::into)
 }
 /// Moves a verified partial file into the project's blob store, or drops it when the same
 /// content is already stored. Callers hold `s.writes` so cleanup can't remove a blob in between.
@@ -445,12 +453,43 @@ pub async fn download(
         &sha,
         &media_type,
         query.inline == Some(1),
+        true,
         &headers,
     )
     .await
 }
-/// Streams a stored file, honouring `Range`. Only raster images, audio, video and PDF may be shown
-/// inline (sandboxed); everything else is a download.
+/// A `Content-Disposition` value. The quoted name is an ASCII fallback; when the real name has
+/// other characters, `filename*` (RFC 5987) carries it percent-encoded as UTF-8.
+pub(crate) fn content_disposition(kind: &str, name: &str) -> String {
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || " ._-()".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if ascii == name {
+        return format!("{kind}; filename=\"{ascii}\"");
+    }
+    let mut encoded = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+/// Streams a stored file, honouring `Range` and `If-None-Match`. Only raster images, audio, video
+/// and PDF may be shown inline (sandboxed); everything else is a download. Files are addressed by
+/// content, so a copy may be kept for an hour (`cacheable`); the access check still runs on every
+/// revalidation, and a revoked person loses access when their copy goes stale. Links protected
+/// by a password are never cached.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     path: PathBuf,
     name: &str,
@@ -458,11 +497,30 @@ pub(crate) async fn serve(
     sha: &str,
     media_type: &str,
     inline: bool,
+    cacheable: bool,
     headers: &HeaderMap,
 ) -> Result<Response> {
     let inline = inline.then(|| inline_type(name, media_type)).flatten();
-    let mut source = tokio::fs::File::open(path).await?;
     let etag = format!("\"{sha}\"");
+    let cache_control = if cacheable {
+        "private, max-age=3600"
+    } else {
+        "private, no-store"
+    };
+    if cacheable
+        && headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|h| h.split(',').any(|t| t.trim() == etag))
+    {
+        return Ok(Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .header(header::CACHE_CONTROL, cache_control)
+            .body(Body::empty())
+            .unwrap());
+    }
+    let mut source = tokio::fs::File::open(path).await?;
     let range = if headers
         .get(header::IF_RANGE)
         .and_then(|h| h.to_str().ok())
@@ -489,16 +547,6 @@ pub(crate) async fn serve(
     };
     source.seek(std::io::SeekFrom::Start(start)).await?;
     let body = Body::from_stream(ReaderStream::new(source.take(length)));
-    let filename: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || " ._-".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
     let (content_type, disposition) = match inline {
         Some(t) => (t, "inline"),
         None => ("application/octet-stream", "attachment"),
@@ -509,21 +557,45 @@ pub(crate) async fn serve(
         .header(header::CONTENT_LENGTH, length)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ETAG, etag)
-        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(header::CACHE_CONTROL, cache_control)
         // Even allowed types render sandboxed: no scripts, no same-origin access.
         .header(header::CONTENT_SECURITY_POLICY, "sandbox")
         .header(
             header::CONTENT_DISPOSITION,
-            format!("{disposition}; filename=\"{filename}\""),
+            content_disposition(disposition, name),
         );
     if status == StatusCode::PARTIAL_CONTENT {
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
     }
     Ok(builder.body(body).unwrap())
 }
-fn thumb_path(s: &State, sha: &str) -> PathBuf {
-    s.config.data_dir.join("thumbs").join(format!("{sha}.webp"))
+/// Cached thumbnails by content hash: JPEG for photos, lossless WebP for images with
+/// transparency (and for those cached before JPEG, which are still served as they are).
+const THUMB_FORMATS: [(&str, &str); 2] = [("jpg", "image/jpeg"), ("webp", "image/webp")];
+fn thumb_path(s: &State, sha: &str, ext: &str) -> PathBuf {
+    s.config
+        .data_dir
+        .join("thumbs")
+        .join(format!("{sha}.{ext}"))
 }
+async fn cached_thumbnail(s: &State, sha: &str) -> Option<(Vec<u8>, &'static str)> {
+    for (ext, content_type) in THUMB_FORMATS {
+        if let Ok(bytes) = tokio::fs::read(thumb_path(s, sha, ext)).await {
+            return Some((bytes, content_type));
+        }
+    }
+    None
+}
+/// How many thumbnails (and MCP image views) may decode at once: about half the cores.
+pub(crate) fn thumbnail_permits() -> usize {
+    static PERMITS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *PERMITS.get_or_init(|| {
+        (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).clamp(2, 4)
+    })
+}
+/// Photos above this many pixels decode into tens of megabytes, so they take every permit and
+/// never run beside another decode.
+const BIG_IMAGE_PIXELS: u64 = 16_000_000;
 /// Whether another upload still needs a stored file.
 pub(crate) async fn blob_in_use(s: &State, project: &str, sha: &str) -> Result<bool> {
     Ok(
@@ -541,15 +613,17 @@ pub(crate) async fn remove_blob(s: &State, project: &str, sha: &str) -> Result<(
     if !valid_hash(sha) {
         return Ok(());
     }
-    for path in [blob_path(s, project, sha), thumb_path(s, sha)] {
+    let thumbs = THUMB_FORMATS.map(|(ext, _)| thumb_path(s, sha, ext));
+    for path in [blob_path(s, project, sha)].into_iter().chain(thumbs) {
         if tokio::fs::try_exists(&path).await? {
             tokio::fs::remove_file(path).await?;
         }
     }
     Ok(())
 }
-/// A 256px WebP preview of an image attachment. Files never change once stored, so each
-/// thumbnail is made once, cached on disk by content hash and revalidated with its ETag.
+/// A 256px preview of an image attachment (JPEG, or WebP when it has transparency). Files never
+/// change once stored, so each thumbnail is made once, cached on disk by content hash and
+/// revalidated with its ETag.
 pub async fn thumbnail(
     ExtractState(s): ExtractState<State>,
     caller: Caller,
@@ -580,58 +654,91 @@ pub(crate) async fn serve_thumbnail(
             .body(Body::empty())
             .unwrap());
     }
-    let target = thumb_path(s, sha);
-    let bytes = match tokio::fs::read(&target).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            let bytes = render_thumbnail(s, path).await?;
-            tokio::fs::create_dir_all(target.parent().unwrap()).await?;
-            let temp = target.with_extension(format!("{}.tmp", id()));
-            tokio::fs::write(&temp, &bytes).await?;
-            tokio::fs::rename(&temp, &target).await?;
-            bytes
-        }
+    let (bytes, content_type) = match cached_thumbnail(s, sha).await {
+        Some(found) => found,
+        None => render_thumbnail(s, path, sha).await?,
     };
     Ok(cached(Response::builder())
-        .header(header::CONTENT_TYPE, "image/webp")
+        .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, bytes.len())
         .body(Body::from(bytes))
         .unwrap())
 }
-async fn render_thumbnail(s: &State, path: PathBuf) -> Result<Vec<u8>> {
-    let permit = s
-        .thumbnails
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| Error::bad("The server is shutting down"))?;
-    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
-        let _permit = permit;
-        let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(8192);
-        limits.max_image_height = Some(8192);
-        limits.max_alloc = Some(64 * 1024 * 1024);
-        reader.limits(limits);
-        let img = reader.decode()?.thumbnail(256, 256).to_rgba8();
-        let mut result = Vec::new();
-        image::codecs::webp::WebPEncoder::new_lossless(&mut result).encode(
-            &img,
-            img.width(),
-            img.height(),
-            image::ExtendedColorType::Rgba8,
-        )?;
-        Ok(result)
-    })
-    .await
-    .map_err(|_| Error::bad("The preview could not be generated"))?
-    .map_err(|_| {
+/// Image limits shared by thumbnails. Memory is the constraint (the container has 512 MB): about
+/// 160 MB of decoding covers a 48 MP photo, and only one such photo decodes at a time.
+fn thumbnail_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(12_000);
+    limits.max_image_height = Some(12_000);
+    limits.max_alloc = Some(160 * 1024 * 1024);
+    limits
+}
+async fn render_thumbnail(s: &State, path: PathBuf, sha: &str) -> Result<(Vec<u8>, &'static str)> {
+    let no_preview = || {
         Error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "no_preview",
             "No preview for this file".into(),
         )
+    };
+    // The header says how much memory decoding needs, before any of it is spent.
+    let probe = path.clone();
+    let pixels = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+        let (width, height) = image::ImageReader::open(probe)?
+            .with_guessed_format()?
+            .into_dimensions()?;
+        Ok(width as u64 * height as u64)
     })
+    .await
+    .map_err(|_| Error::bad("The preview could not be generated"))?
+    .map_err(|_| no_preview())?;
+    let weight = if pixels > BIG_IMAGE_PIXELS {
+        thumbnail_permits()
+    } else {
+        1
+    };
+    let permit = s
+        .thumbnails
+        .clone()
+        .acquire_many_owned(weight as u32)
+        .await
+        .map_err(|_| Error::bad("The server is shutting down"))?;
+    // Whoever held the permit before may have made this very thumbnail while we waited.
+    if let Some(found) = cached_thumbnail(s, sha).await {
+        return Ok(found);
+    }
+    let (bytes, ext, content_type) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+        reader.limits(thumbnail_limits());
+        let img = reader.decode()?.thumbnail(256, 256);
+        let mut result = Vec::new();
+        // Many PNGs carry an alpha channel that is fully opaque; only real transparency needs
+        // the lossless format.
+        let rgba = img.color().has_alpha().then(|| img.to_rgba8());
+        if let Some(img) = rgba.filter(|i| i.pixels().any(|p| p[3] < 255)) {
+            image::codecs::webp::WebPEncoder::new_lossless(&mut result).encode(
+                &img,
+                img.width(),
+                img.height(),
+                image::ExtendedColorType::Rgba8,
+            )?;
+            Ok::<_, anyhow::Error>((result, "webp", "image/webp"))
+        } else {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut result, 80)
+                .encode_image(&img.to_rgb8())?;
+            Ok((result, "jpg", "image/jpeg"))
+        }
+    })
+    .await
+    .map_err(|_| Error::bad("The preview could not be generated"))?
+    .map_err(|_| no_preview())?;
+    let target = thumb_path(s, sha, ext);
+    tokio::fs::create_dir_all(target.parent().unwrap()).await?;
+    let temp = target.with_extension(format!("{}.tmp", id()));
+    tokio::fs::write(&temp, &bytes).await?;
+    tokio::fs::rename(&temp, &target).await?;
+    Ok((bytes, content_type))
 }
 #[cfg(test)]
 mod tests {
