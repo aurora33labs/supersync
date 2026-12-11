@@ -369,6 +369,16 @@ pub(crate) async fn session(
         username: username.into(),
     })
 }
+/// Whether `password` matches a stored PHC string (`$argon2id$v=19$...`).
+fn verify_hash(encoded: &str, password: &str) -> bool {
+    PasswordHash::new(encoded)
+        .map(|p| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &p)
+                .is_ok()
+        })
+        .unwrap_or(false)
+}
 /// Check a password; unknown users (`None`) still cost Argon2 work so timing does not reveal accounts.
 pub(crate) async fn verify(s: &State, encoded: Option<String>, password: String) -> Result<bool> {
     let permit = s
@@ -380,13 +390,7 @@ pub(crate) async fn verify(s: &State, encoded: Option<String>, password: String)
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         match encoded {
-            Some(h) => PasswordHash::new(&h)
-                .map(|p| {
-                    Argon2::default()
-                        .verify_password(password.as_bytes(), &p)
-                        .is_ok()
-                })
-                .unwrap_or(false),
+            Some(h) => verify_hash(&h, &password),
             None => {
                 let _ = password_hash("unused-dummy-password");
                 false
@@ -1053,4 +1057,31 @@ pub async fn reset_password(
     .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Produced by `password_hash` with argon2 0.5 before the upgrade to 0.6: hashes already
+    /// stored in the database must keep verifying so existing users can still sign in.
+    const ARGON2_0_5_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$arpq4ZivT7WMHI13jx0A8Q$mGG+PXlMcWhtnDduzM/dZwG7Bg9NSxJzRC7b7vaXB4k";
+
+    #[test]
+    fn hashes_from_argon2_0_5_still_verify() {
+        assert!(verify_hash(ARGON2_0_5_HASH, "correct horse battery staple"));
+        assert!(!verify_hash(ARGON2_0_5_HASH, "correct horse battery stapl"));
+        assert!(!verify_hash(
+            "not a phc string",
+            "correct horse battery staple"
+        ));
+    }
+
+    #[test]
+    fn new_hashes_keep_the_same_parameters_and_verify() {
+        let h = password_hash("correct horse battery staple").unwrap();
+        assert!(h.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{h}");
+        assert!(verify_hash(&h, "correct horse battery staple"));
+        assert!(!verify_hash(&h, "wrong password here"));
+    }
 }
