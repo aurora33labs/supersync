@@ -6,13 +6,14 @@ use axum::extract::{Query, State as ExtractState};
 use sqlx::{Row, Sqlite, Transaction};
 
 /// Refreshes the search row of `item` from its current version. Runs inside the transaction that
-/// changed the item, so search never sees a half-written version.
+/// changed the item, so search never sees a half-written version. A row's rowid is its item's
+/// `seq`, so replacing it is a rowid lookup rather than a scan of the whole index.
 pub(crate) async fn index(tx: &mut Transaction<'_, Sqlite>, item: &str) -> Result<()> {
-    sqlx::query("DELETE FROM search WHERE item_id=?")
+    sqlx::query("DELETE FROM search WHERE rowid=(SELECT seq FROM items WHERE id=?)")
         .bind(item)
         .execute(&mut **tx)
         .await?;
-    sqlx::query("INSERT INTO search(item_id,project_id,title,body,tags,files) SELECT i.id,i.project_id,r.title,r.body,r.tags,COALESCE((SELECT group_concat(up.name,' ') FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head),'') FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head WHERE i.id=?")
+    sqlx::query("INSERT INTO search(rowid,item_id,project_id,title,body,tags,files) SELECT i.seq,i.id,i.project_id,r.title,r.body,r.tags,COALESCE((SELECT group_concat(up.name,' ') FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head),'') FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head WHERE i.id=?")
         .bind(item)
         .execute(&mut **tx)
         .await?;
@@ -68,7 +69,7 @@ pub async fn search(
     let rows = sqlx::query(
         "SELECT i.id,i.project_id,p.name AS project_name,i.kind,i.head,r.title,r.tags,r.created_at,u.display_name AS author,\
          snippet(search,3,char(1),char(2),'…',14) AS snippet,highlight(search,2,char(1),char(2)) AS title_marked \
-         FROM search JOIN items i ON i.id=search.item_id JOIN revisions r ON r.item_id=i.id AND r.version=i.head \
+         FROM search JOIN items i ON i.seq=search.rowid JOIN revisions r ON r.item_id=i.id AND r.version=i.head \
          JOIN users u ON u.id=r.author_id JOIN projects p ON p.id=i.project_id JOIN members m ON m.project_id=i.project_id AND m.user_id=? \
          WHERE search MATCH ? AND i.trashed=0 AND (? IS NULL OR i.project_id=?) AND (? IS NULL OR i.kind=?) AND (? IS NULL OR u.username=?) \
          AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(r.tags) WHERE value=?)) AND (? IS NULL OR r.created_at>=?) AND (? IS NULL OR r.created_at<?) \

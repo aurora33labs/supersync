@@ -121,6 +121,79 @@ async fn search_ranks_titles_and_respects_access() {
 }
 
 #[tokio::test]
+async fn search_follows_edits_restores_and_deletions() {
+    let s = server().await;
+    let olga = s.account("olga").await;
+    let p = project(&s, &olga, "Archive").await;
+    let item = publish(&s, &olga, &p, "Report", "alpha draft", json!([])).await;
+    let other = publish(&s, &olga, &p, "Other", "alpha too", json!([])).await;
+    let hits = |q: &'static str| {
+        let (s, olga) = (&s, &olga);
+        async move {
+            let found = s
+                .ok("GET", &format!("/search?q={q}"), olga, Value::Null)
+                .await;
+            let mut ids: Vec<String> = found["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x["id"].as_str().unwrap().to_string())
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+    let rows = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM search")
+            .fetch_one(&s.state.db)
+            .await
+            .unwrap()
+    };
+    let mut both = vec![item.clone(), other.clone()];
+    both.sort();
+    assert_eq!(hits("alpha").await, both);
+
+    // A new version replaces the row instead of adding one.
+    let mut changed = note("Report");
+    changed["body"] = json!("bravo final");
+    changed["base_version"] = json!(1);
+    s.ok("POST", &format!("/items/{item}/revisions"), &olga, changed)
+        .await;
+    assert_eq!(hits("alpha").await, vec![other.clone()]);
+    assert_eq!(hits("bravo").await, vec![item.clone()]);
+    assert_eq!(rows().await, 2);
+    s.ok(
+        "POST",
+        &format!("/items/{item}/restore"),
+        &olga,
+        json!({"version":1,"base_version":2}),
+    )
+    .await;
+    assert_eq!(hits("alpha").await, both);
+    assert!(hits("bravo").await.is_empty());
+    let catalog = s
+        .ok(
+            "GET",
+            &format!("/projects/{p}/items?q=alpha"),
+            &olga,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(catalog["items"].as_array().unwrap().len(), 2);
+
+    // Trashed items aren't found; deleted ones leave nothing behind.
+    s.ok("DELETE", &format!("/items/{item}"), &olga, Value::Null)
+        .await;
+    assert_eq!(hits("alpha").await, vec![other.clone()]);
+    s.ok("POST", &format!("/items/{item}/purge"), &olga, Value::Null)
+        .await;
+    assert_eq!(rows().await, 1);
+    s.ok("DELETE", &format!("/projects/{p}"), &olga, Value::Null)
+        .await;
+    assert_eq!(rows().await, 0);
+}
+
+#[tokio::test]
 async fn public_links_show_one_publication_until_revoked() {
     let s = server().await;
     let olga = s.account("olga").await;

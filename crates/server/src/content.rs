@@ -405,7 +405,7 @@ pub(crate) async fn remove_project(s: &State, project: &str) -> Result<()> {
         .await?;
     let mut tx = s.db.begin().await?;
     for sql in [
-        "DELETE FROM search WHERE project_id=?",
+        "DELETE FROM search WHERE rowid IN (SELECT seq FROM items WHERE project_id=?)",
         "DELETE FROM shares WHERE item_id IN (SELECT id FROM items WHERE project_id=?)",
         "DELETE FROM comments WHERE item_id IN (SELECT id FROM items WHERE project_id=?)",
         "DELETE FROM notifications WHERE project_id=?",
@@ -624,7 +624,7 @@ pub async fn items(
          (SELECT up.name FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head ORDER BY a.rowid LIMIT 1) AS cover_name,\
          (SELECT up.media_type FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head ORDER BY a.rowid LIMIT 1) AS cover_type,{status_columns} \
          FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head JOIN users u ON u.id=r.author_id \
-         WHERE i.project_id=? AND {seq_filter} AND i.trashed=? AND (? IS NULL OR i.id IN (SELECT item_id FROM search WHERE search MATCH ?)) AND (? IS NULL OR i.kind=?) AND (? IS NULL OR u.username=?) \
+         WHERE i.project_id=? AND {seq_filter} AND i.trashed=? AND (? IS NULL OR i.seq IN (SELECT rowid FROM search WHERE search MATCH ?)) AND (? IS NULL OR i.kind=?) AND (? IS NULL OR u.username=?) \
          AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(r.tags) WHERE value=?)) \
          AND (? IS NULL OR r.created_at>=?) AND (? IS NULL OR r.created_at<?) \
          AND (? IS NULL OR i.status_id IN (SELECT value FROM json_each(?))) \
@@ -1153,7 +1153,7 @@ pub async fn purge(
     }
     let mut tx = s.db.begin().await?;
     for sql in [
-        "DELETE FROM search WHERE item_id=?",
+        "DELETE FROM search WHERE rowid=(SELECT seq FROM items WHERE id=?)",
         "DELETE FROM shares WHERE item_id=?",
         "DELETE FROM comments WHERE item_id=?",
         "DELETE FROM notifications WHERE item_id=?",
