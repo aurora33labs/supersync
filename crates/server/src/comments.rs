@@ -89,9 +89,9 @@ pub async fn list(
     Path(item): Path<String>,
 ) -> Result<Json<Vec<serde_json::Value>>> {
     item_project(&s, &caller, &item, false).await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{SELECT} WHERE c.item_id=? ORDER BY c.created_at,c.rowid"
-    ))
+    )))
     .bind(&item)
     .fetch_all(&s.db)
     .await?;
@@ -179,7 +179,7 @@ pub async fn add(
     )
     .await?;
     tx.commit().await?;
-    let row = sqlx::query(&format!("{SELECT} WHERE c.id=?"))
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SELECT} WHERE c.id=?")))
         .bind(&comment)
         .fetch_one(&s.db)
         .await?;
@@ -220,7 +220,7 @@ pub async fn edit(
         .bind(&comment)
         .execute(&s.db)
         .await?;
-    let row = sqlx::query(&format!("{SELECT} WHERE c.id=?"))
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SELECT} WHERE c.id=?")))
         .bind(&comment)
         .fetch_one(&s.db)
         .await?;

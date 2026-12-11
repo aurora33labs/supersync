@@ -6,9 +6,6 @@ all-features = false
 version = 2
 yanked = "deny"
 ignore = [
-  # Bundled SQLite < 3.54 can leak page-cache memory when opening a database together with a crafted
-  # `-wal` file. SuperSync only opens its own data directory; the fix needs sqlx 0.9 (tracked separately).
-  { id = "RUSTSEC-2026-0459", reason = "local-only; needs attacker-written db files; fixed by the sqlx 0.9 upgrade" },
   # chrono is flagged unmaintained with no replacement yet; rmcp and schemars depend on it too.
   { id = "RUSTSEC-2026-0543", reason = "unmaintained notice, no known vulnerability; no drop-in replacement" },
 ]

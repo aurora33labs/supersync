@@ -644,7 +644,7 @@ pub async fn items(
          ORDER BY {order}",
         status_columns = super::workflow::COLUMNS
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(project)
         .bind(cursor)
         .bind(f.trash.unwrap_or(false))
@@ -743,7 +743,7 @@ pub async fn read_revision(s: &State, item: &str, version: i64) -> Result<Revisi
         "SELECT r.*,i.kind,i.project_id,i.trashed,u.display_name AS author,{} FROM revisions r JOIN items i ON i.id=r.item_id JOIN users u ON u.id=r.author_id WHERE r.item_id=? AND r.version=?",
         super::workflow::COLUMNS
     );
-    let r = sqlx::query(&sql)
+    let r = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(item)
         .bind(version)
         .fetch_optional(&s.db)

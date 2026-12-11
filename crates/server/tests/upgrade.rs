@@ -42,7 +42,7 @@ async fn search_and_storage_totals_survive_the_0014_upgrade() {
            ('b','p','Footage','','[\"video\"]','beach.mp4'),('a','p','Plan','current alpha words','[]','')",
     ] {
         let sql = sql.replace("{token}", &supersync_server::hash("old-token"));
-        sqlx::query(&sql).execute(&db).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&db).await.unwrap();
     }
     db.close().await;
 
@@ -84,4 +84,61 @@ async fn search_and_storage_totals_survive_the_0014_upgrade() {
         assert_eq!(found["items"][0]["id"], id);
     }
     task.abort();
+}
+
+/// A database migrated by sqlx 0.8 (the version before 0.9) opens without re-running or
+/// rejecting any migration: same `_sqlx_migrations` table, same SHA-384 checksums.
+#[tokio::test]
+async fn databases_migrated_by_sqlx_0_8_open_unchanged() {
+    use sha2::Digest;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(data.join("supersync.sqlite"))
+        .create_if_missing(true);
+    let db = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    // The table exactly as sqlx 0.8 creates it.
+    sqlx::raw_sql("CREATE TABLE _sqlx_migrations (version BIGINT PRIMARY KEY, description TEXT NOT NULL, installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, success BOOLEAN NOT NULL, checksum BLOB NOT NULL, execution_time BIGINT NOT NULL)")
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut files: Vec<_> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    let mut recorded = vec![];
+    for path in &files {
+        let sql = std::fs::read_to_string(path).unwrap();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let (version, description) = name.split_once('_').unwrap();
+        let checksum = sha2::Sha384::digest(sql.as_bytes()).to_vec();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES (?,?,1,?,0)")
+            .bind(version.parse::<i64>().unwrap())
+            .bind(description.replace('_', " "))
+            .bind(&checksum)
+            .execute(&db)
+            .await
+            .unwrap();
+        recorded.push(checksum);
+    }
+    // What sqlx 0.8.6 recorded for 0001_initial.sql.
+    assert_eq!(
+        hex::encode(&recorded[0]),
+        "6e4f979ccfa74beae08aff2e820f20156101cf465b4d571b3702f92629fb1e40c2f7958c609c79e8de9916e691549be3"
+    );
+    db.close().await;
+
+    let state = supersync_server::open(Config::new(data)).await.unwrap();
+    let after: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(after, recorded, "no migration was re-run or rewritten");
 }
