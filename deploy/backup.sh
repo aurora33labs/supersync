@@ -11,16 +11,33 @@ if [ -z "${RESTIC_PASSWORD:-}" ] && [ -z "${RESTIC_PASSWORD_FILE:-}" ]; then
   exit 1
 fi
 if [ -n "${AWS_ACCESS_KEY_ID_FILE:-}" ]; then
-  export AWS_ACCESS_KEY_ID="$(cat "$AWS_ACCESS_KEY_ID_FILE")"
-  export AWS_SECRET_ACCESS_KEY="$(cat "$AWS_SECRET_ACCESS_KEY_FILE")"
+  AWS_ACCESS_KEY_ID="$(cat "$AWS_ACCESS_KEY_ID_FILE")"
+  AWS_SECRET_ACCESS_KEY="$(cat "$AWS_SECRET_ACCESS_KEY_FILE")"
+  export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 fi
 if [ "${SUPERSYNC_BACKUP_INIT:-false}" = "true" ] && ! restic cat config >/dev/null 2>&1; then
   restic init
 fi
-snapshot_dir=$(mktemp -d /tmp/supersync-snapshot.XXXXXX)
+data="${SUPERSYNC_DATA_DIR:-/data}"
+# A fixed folder inside the data volume: the blobs become hard links (no copy, no tmpfs), and
+# restic finds the previous snapshot of the same path as its parent.
+snapshot_dir="$data/.snapshot"
+rm -rf "$snapshot_dir"
 trap 'rm -rf "$snapshot_dir"' EXIT HUP INT TERM
 supersync-server snapshot --out "$snapshot_dir"
-restic backup --host supersync --tag supersync "$snapshot_dir"
-# Snapshot paths are random temp dirs, so retention groups by host and tag only.
+# Linking and unlinking changes a file's ctime; size, mtime and inode still tell restic whether
+# a blob changed.
+restic backup --host supersync --tag supersync --ignore-ctime "$snapshot_dir"
+# Older snapshots used random temp paths, so retention groups by host and tag only.
 restic forget --tag supersync --group-by host,tags --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
-date -u +%FT%TZ > "${SUPERSYNC_DATA_DIR:-/data}/last-backup.txt"
+date -u +%FT%TZ > "$data/last-backup.txt"
+# Once a week, read back a sample of the stored data. A failure is reported, not fatal: this
+# backup already succeeded, and the check is tried again on the next run.
+check_marker="$data/.restic-check"
+if [ ! -f "$check_marker" ] || [ -z "$(find "$check_marker" -mtime -7)" ]; then
+  if restic check --read-data-subset=5%; then
+    touch "$check_marker"
+  else
+    echo "supersync-backup: restic check found problems in $RESTIC_REPOSITORY; look into it" >&2
+  fi
+fi

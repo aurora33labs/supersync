@@ -488,3 +488,65 @@ async fn cleanup_survives_an_interrupted_drop_and_purges_expired_secrets() {
     .unwrap();
     assert_eq!(left, 0);
 }
+
+/// Uploads `payload` and publishes it in `project`; returns the publication and the file's hash.
+async fn publish_file(f: &Fixture, project: &str, payload: &[u8]) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("file.bin");
+    tokio::fs::write(&source, payload).await.unwrap();
+    let upload = f
+        .client
+        .upload(
+            project,
+            &source,
+            &dir.path().join("checkpoint"),
+            &TransferControl::default(),
+        )
+        .await
+        .unwrap();
+    let input = Publication {
+        upload_ids: vec![upload],
+        kind: "file".into(),
+        ..note("File", "")
+    };
+    let key = uuid::Uuid::new_v4().to_string();
+    let item = f.client.publish(project, &input, &key).await.unwrap();
+    let revision = f.client.revision(&item.id, None).await.unwrap();
+    (item.id, revision.attachments[0].sha256.clone())
+}
+
+#[tokio::test]
+async fn snapshot_links_blobs_and_survives_a_missing_file() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new().await;
+    let kept = f.project().await;
+    let gone = f.project().await;
+    let (_, sha) = publish_file(&f, &kept.id, b"kept file").await;
+    let (_, lost) = publish_file(&f, &gone.id, b"lost file").await;
+    let data = &f.state.config.data_dir;
+    // A file that vanished between the database copy and the links (e.g. a deleted project).
+    tokio::fs::remove_file(data.join("blobs").join(&gone.id).join(&lost))
+        .await
+        .unwrap();
+    let out = data.join(".snapshot");
+    admin::snapshot(&f.state, &out).await.unwrap();
+    let source = data.join("blobs").join(&kept.id).join(&sha);
+    let copy = out.join("blobs").join(&kept.id).join(&sha);
+    assert_eq!(
+        std::fs::metadata(&source).unwrap().ino(),
+        std::fs::metadata(&copy).unwrap().ino(),
+        "inside the data volume blobs are hard links, not copies"
+    );
+    assert!(!out.join("blobs").join(&gone.id).join(&lost).exists());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["missing_files"], 1);
+    // Elsewhere (another file system in production) the same snapshot is a copy.
+    let elsewhere = tempfile::tempdir().unwrap();
+    admin::snapshot(&f.state, elsewhere.path()).await.unwrap();
+    assert_eq!(
+        std::fs::read(elsewhere.path().join("blobs").join(&kept.id).join(&sha)).unwrap(),
+        b"kept file"
+    );
+}
+

@@ -432,6 +432,8 @@ pub(crate) async fn remove_project(s: &State, project: &str) -> Result<()> {
     let _ = tokio::fs::remove_file(cover_path(s, project)).await;
     let blobs = s.config.data_dir.join("blobs").join(project);
     if tokio::fs::try_exists(&blobs).await? {
+        // Not while a snapshot is linking these files.
+        let _lock = super::admin::maintenance_lock(s).await?;
         tokio::fs::remove_dir_all(blobs).await?;
     }
     Ok(())
