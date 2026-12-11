@@ -658,7 +658,7 @@ async fn zip_move_and_retag() {
 }
 
 fn code(secret_b32: &str, offset: i64) -> String {
-    use hmac::Mac;
+    use hmac::{KeyInit, Mac};
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_b32.as_bytes())
         .unwrap();

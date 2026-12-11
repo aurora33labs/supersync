@@ -133,7 +133,7 @@ async fn hooks_sign_retry_and_log_deliveries() {
     let (headers, body) = &calls[1];
     assert_eq!(headers["x-supersync-event"], "published");
     let expected = {
-        use hmac::Mac;
+        use hmac::{KeyInit, Mac};
         let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(body);
         format!("sha256={}", hex::encode(mac.finalize().into_bytes()))

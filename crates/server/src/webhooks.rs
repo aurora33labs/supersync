@@ -5,7 +5,7 @@
 use super::auth::Caller;
 use super::*;
 use axum::extract::{Path, State as ExtractState};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sqlx::Row;
 use std::net::{IpAddr, SocketAddr};
 
