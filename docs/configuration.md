@@ -54,8 +54,9 @@ consistent snapshot (database plus referenced files) and backs it up every day:
 | `SUPERSYNC_BACKUP_INTERVAL_HOURS` | Default `24`. |
 | `SUPERSYNC_BACKUP_SCHEDULE` | `off` disables the in-process schedule (for example when a sidecar runs `supersync-backup`). |
 
-Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. The admin console shows the time of the
-last successful backup. Restoring is described in [operations.md](operations.md).
+Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. Once a week the backup also reads back
+5% of the stored data (`restic check --read-data-subset=5%`); a problem there is logged without
+failing the backup. The admin console shows the time of the last successful backup. Restoring is described in [operations.md](operations.md).
 
 ## Email (optional)
 

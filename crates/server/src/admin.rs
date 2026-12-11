@@ -422,7 +422,14 @@ pub async fn status(
         serde_json::json!({"reserved_bytes":reserved,"budget_bytes":s.config.storage_budget,"free_bytes":fs2::available_space(&s.config.data_dir)?,"pending_uploads":transfers,"users":users,"last_backup":backup,"version":env!("CARGO_PKG_VERSION")}),
     ))
 }
-fn lock(data: &std::path::Path) -> anyhow::Result<std::fs::File> {
+/// The lock that keeps a snapshot, the hourly maintenance and file removals from overlapping.
+pub(crate) async fn maintenance_lock(s: &State) -> std::io::Result<std::fs::File> {
+    let dir = s.config.data_dir.clone();
+    tokio::task::spawn_blocking(move || lock(&dir))
+        .await
+        .map_err(std::io::Error::other)?
+}
+fn lock(data: &std::path::Path) -> std::io::Result<std::fs::File> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -432,9 +439,11 @@ fn lock(data: &std::path::Path) -> anyhow::Result<std::fs::File> {
     file.lock_exclusive()?;
     Ok(file)
 }
+/// Writes a consistent copy to `out` (which must be empty): the database via `VACUUM INTO` and
+/// the referenced blobs. Blobs never change once stored, so inside the data volume they are hard
+/// links that cost neither space nor IO; elsewhere they are copied.
 pub async fn snapshot(s: &State, out: &std::path::Path) -> anyhow::Result<()> {
-    let dir = s.config.data_dir.clone();
-    let _lock = tokio::task::spawn_blocking(move || lock(&dir)).await??;
+    let _lock = maintenance_lock(s).await?;
     tokio::fs::create_dir_all(out.join("blobs")).await?;
     let db_path = out.join("supersync.sqlite");
     if tokio::fs::try_exists(&db_path).await? {
@@ -467,15 +476,25 @@ pub async fn snapshot(s: &State, out: &std::path::Path) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM uploads WHERE NOT EXISTS (SELECT 1 FROM attachments a WHERE a.upload_id=uploads.id)")
         .execute(&snapshot).await?;
     let refs=sqlx::query("SELECT DISTINCT up.project_id,up.sha256 FROM attachments a JOIN uploads up ON up.id=a.upload_id").fetch_all(&snapshot).await?;
+    let mut missing = 0;
     for r in refs {
         let project: String = r.get("project_id");
         let sha: String = r.get("sha256");
         let target = out.join("blobs").join(&project).join(&sha);
         tokio::fs::create_dir_all(target.parent().unwrap()).await?;
-        tokio::fs::copy(super::transfers::blob_path(s, &project, &sha), target).await?;
+        if !link_or_copy(&super::transfers::blob_path(s, &project, &sha), &target).await? {
+            // One file gone (e.g. its project was deleted) must not cost the whole backup.
+            tracing::warn!(
+                project,
+                sha,
+                "a referenced file is missing; left out of the snapshot"
+            );
+            missing += 1;
+        }
     }
     snapshot.close().await;
-    // Project cover images are small; they go along as they are.
+    // Project cover images are small and can be replaced, so they are copied; one deleted
+    // meanwhile is simply left out.
     let covers = s.config.data_dir.join("covers");
     if tokio::fs::try_exists(&covers).await? {
         tokio::fs::create_dir_all(out.join("covers")).await?;
@@ -483,23 +502,39 @@ pub async fn snapshot(s: &State, out: &std::path::Path) -> anyhow::Result<()> {
         while let Some(entry) = dir.next_entry().await? {
             let name = entry.file_name();
             if name.to_string_lossy().ends_with(".webp") {
-                tokio::fs::copy(entry.path(), out.join("covers").join(name)).await?;
+                match tokio::fs::copy(entry.path(), out.join("covers").join(name)).await {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
             }
         }
     }
     tokio::fs::write(
         out.join("manifest.json"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"format":1,"created_at":now(),"version":env!("CARGO_PKG_VERSION")}),
+            &serde_json::json!({"format":1,"created_at":now(),"version":env!("CARGO_PKG_VERSION"),"missing_files":missing}),
         )?,
     )
     .await?;
     Ok(())
 }
+/// Hard link, or copy across file systems; `false` when the source no longer exists.
+async fn link_or_copy(source: &std::path::Path, target: &std::path::Path) -> anyhow::Result<bool> {
+    match tokio::fs::hard_link(source, target).await {
+        Ok(()) => return Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => {}
+    }
+    match tokio::fs::copy(source, target).await {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
 pub async fn cleanup(s: &State) -> anyhow::Result<u64> {
-    let dir = s.config.data_dir.clone();
-    let _lock = tokio::task::spawn_blocking(move || lock(&dir)).await??;
+    // Same order as project deletion (writes, then the file lock), so neither waits on the other.
     let _guard = s.writes.lock().await;
+    let _lock = maintenance_lock(s).await?;
     let now = Utc::now().timestamp();
     // Expired secrets first, so a problem with one stale upload can't keep them around.
     sqlx::query("DELETE FROM tokens WHERE expires_at<?")

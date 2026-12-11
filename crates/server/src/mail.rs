@@ -392,6 +392,8 @@ pub async fn test(
     Ok(Json(serde_json::json!({"sent_to": to})))
 }
 
+/// Days a notification keeps being retried when its digest cannot be sent.
+const GIVE_UP_DAYS: i64 = 3;
 /// Emails each person who wants them a digest of their unread notifications, every minute.
 pub fn schedule(s: State) {
     if !enabled(&s) {
@@ -416,12 +418,16 @@ pub async fn digest_once(s: &State) -> Result<()> {
     }
     let spanish = spanish(s).await;
     let name = instance_name(s).await;
-    let mut by_user: std::collections::BTreeMap<String, (String, Vec<String>)> = Default::default();
+    let mut by_user: std::collections::BTreeMap<String, (String, Vec<String>, Vec<String>)> =
+        Default::default();
+    // Notifications nobody gets by email are done with right away.
+    let mut done: Vec<String> = vec![];
     for r in &rows {
         let wants = r.get::<i64, _>("email_verified") != 0
             && r.get::<i64, _>("notify_email") != 0
             && r.get::<i64, _>("disabled") == 0;
         let Some(email) = r.get::<Option<String>, _>("email").filter(|_| wants) else {
+            done.push(r.get("id"));
             continue;
         };
         let actor = r.get::<Option<String>, _>("actor").unwrap_or_default();
@@ -473,13 +479,16 @@ pub async fn digest_once(s: &State) -> Result<()> {
             }
             _ => line,
         };
-        by_user
+        let entry = by_user
             .entry(r.get("user_id"))
-            .or_insert_with(|| (email, vec![]))
-            .1
-            .push(line);
+            .or_insert_with(|| (email, vec![], vec![]));
+        entry.1.push(line);
+        entry.2.push(r.get("id"));
     }
-    for (_, (email, lines)) in by_user {
+    // A digest that fails (SMTP down) is tried again next minute; after a few days the address
+    // is given up on so a dead mailbox does not retry forever.
+    let give_up = (Utc::now() - chrono::Duration::days(GIVE_UP_DAYS)).to_rfc3339();
+    for (user, (email, lines, ids)) in by_user {
         let subject = if spanish {
             format!("{name}: {} novedades", lines.len())
         } else {
@@ -491,11 +500,22 @@ pub async fn digest_once(s: &State) -> Result<()> {
             "You can turn these emails off in Settings → Profile."
         };
         let text = format!("{}\n\n{footer}\n", lines.join("\n\n"));
-        let _ = send(s, &email, &subject, text).await;
+        if send(s, &email, &subject, text).await.is_ok() {
+            done.extend(ids);
+            continue;
+        }
+        tracing::warn!(user, "notification digest not sent; will retry");
+        for id in ids {
+            sqlx::query("UPDATE notifications SET emailed=1 WHERE id=? AND created_at<?")
+                .bind(id)
+                .bind(&give_up)
+                .execute(&s.db)
+                .await?;
+        }
     }
-    for r in &rows {
+    for id in done {
         sqlx::query("UPDATE notifications SET emailed=1 WHERE id=?")
-            .bind(r.get::<String, _>("id"))
+            .bind(id)
             .execute(&s.db)
             .await?;
     }

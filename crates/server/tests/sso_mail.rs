@@ -470,3 +470,45 @@ async fn a_new_email_takes_over_only_once_verified() {
         "{notice}"
     );
 }
+
+#[tokio::test]
+async fn a_digest_that_cannot_be_sent_is_kept_for_later() {
+    // A port nothing listens on: the mail server is down.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("smtp://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let s = server_with(|c| {
+        c.smtp = Some(Smtp {
+            url,
+            from: "SuperSync <files@example.com>".into(),
+        })
+    })
+    .await;
+    let user: String = sqlx::query_scalar(
+        "UPDATE users SET email='root@example.com',email_verified=1,notify_email=1 WHERE username='root' RETURNING id",
+    )
+    .fetch_one(&s.state.db)
+    .await
+    .unwrap();
+    let old = (chrono::Utc::now() - chrono::Duration::days(4)).to_rfc3339();
+    for (id, created) in [("fresh", supersync_server::now()), ("stale", old)] {
+        sqlx::query("INSERT INTO notifications(id,user_id,kind,detail,created_at) VALUES (?,?,'comment','Hi',?)")
+            .bind(id)
+            .bind(&user)
+            .bind(created)
+            .execute(&s.state.db)
+            .await
+            .unwrap();
+    }
+    supersync_server::mail::digest_once(&s.state).await.unwrap();
+    let emailed: Vec<(String, i64)> =
+        sqlx::query_as("SELECT id,emailed FROM notifications ORDER BY id")
+            .fetch_all(&s.state.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        emailed,
+        [("fresh".into(), 0), ("stale".into(), 1)],
+        "a recent notification waits for the next run; one days old is given up on"
+    );
+}

@@ -488,3 +488,223 @@ async fn cleanup_survives_an_interrupted_drop_and_purges_expired_secrets() {
     .unwrap();
     assert_eq!(left, 0);
 }
+
+/// Uploads `payload` and publishes it in `project`; returns the publication and the file's hash.
+async fn publish_file(f: &Fixture, project: &str, payload: &[u8]) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("file.bin");
+    tokio::fs::write(&source, payload).await.unwrap();
+    let upload = f
+        .client
+        .upload(
+            project,
+            &source,
+            &dir.path().join("checkpoint"),
+            &TransferControl::default(),
+        )
+        .await
+        .unwrap();
+    let input = Publication {
+        upload_ids: vec![upload],
+        kind: "file".into(),
+        ..note("File", "")
+    };
+    let key = uuid::Uuid::new_v4().to_string();
+    let item = f.client.publish(project, &input, &key).await.unwrap();
+    let revision = f.client.revision(&item.id, None).await.unwrap();
+    (item.id, revision.attachments[0].sha256.clone())
+}
+
+#[tokio::test]
+async fn snapshot_links_blobs_and_survives_a_missing_file() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new().await;
+    let kept = f.project().await;
+    let gone = f.project().await;
+    let (_, sha) = publish_file(&f, &kept.id, b"kept file").await;
+    let (_, lost) = publish_file(&f, &gone.id, b"lost file").await;
+    let data = &f.state.config.data_dir;
+    // A file that vanished between the database copy and the links (e.g. a deleted project).
+    tokio::fs::remove_file(data.join("blobs").join(&gone.id).join(&lost))
+        .await
+        .unwrap();
+    let out = data.join(".snapshot");
+    admin::snapshot(&f.state, &out).await.unwrap();
+    let source = data.join("blobs").join(&kept.id).join(&sha);
+    let copy = out.join("blobs").join(&kept.id).join(&sha);
+    assert_eq!(
+        std::fs::metadata(&source).unwrap().ino(),
+        std::fs::metadata(&copy).unwrap().ino(),
+        "inside the data volume blobs are hard links, not copies"
+    );
+    assert!(!out.join("blobs").join(&gone.id).join(&lost).exists());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["missing_files"], 1);
+    // Elsewhere (another file system in production) the same snapshot is a copy.
+    let elsewhere = tempfile::tempdir().unwrap();
+    admin::snapshot(&f.state, elsewhere.path()).await.unwrap();
+    assert_eq!(
+        std::fs::read(elsewhere.path().join("blobs").join(&kept.id).join(&sha)).unwrap(),
+        b"kept file"
+    );
+}
+
+#[tokio::test]
+async fn moving_a_publication_frees_the_old_project_storage() {
+    let f = Fixture::new().await;
+    let from = f.project().await;
+    let to = f.project().await;
+    let (item, sha) = publish_file(&f, &from.id, b"moving file").await;
+    // The same file in another publication of the old project stays there.
+    let (_, shared) = publish_file(&f, &from.id, b"shared file").await;
+    let other = {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("shared.bin");
+        tokio::fs::write(&source, b"shared file").await.unwrap();
+        f.client
+            .upload(
+                &from.id,
+                &source,
+                &dir.path().join("checkpoint"),
+                &TransferControl::default(),
+            )
+            .await
+            .unwrap()
+    };
+    let attach = Publication {
+        upload_ids: vec![other],
+        kind: "file".into(),
+        ..note("With shared", "")
+    };
+    let with_shared = f.client.publish(&from.id, &attach, "both").await.unwrap();
+    let _: serde_json::Value = f
+        .client
+        .call(
+            Method::POST,
+            &format!("/items/{}/move", with_shared.id),
+            Some(&json!({"project": to.id})),
+        )
+        .await
+        .unwrap();
+    let _: serde_json::Value = f
+        .client
+        .call(
+            Method::POST,
+            &format!("/items/{item}/move"),
+            Some(&json!({"project": to.id})),
+        )
+        .await
+        .unwrap();
+    let usage = |project: String| {
+        let client = &f.client;
+        async move {
+            let body: serde_json::Value = client
+                .call(Method::GET, &format!("/projects/{project}/usage"), None)
+                .await
+                .unwrap();
+            body["used_bytes"].as_i64().unwrap()
+        }
+    };
+    // Only the publication still in the old project counts there, and nothing is counted twice.
+    assert_eq!(usage(from.id.clone()).await, b"shared file".len() as i64);
+    assert_eq!(
+        usage(to.id.clone()).await,
+        (b"moving file".len() + b"shared file".len()) as i64
+    );
+    let data = &f.state.config.data_dir;
+    assert!(!data.join("blobs").join(&from.id).join(&sha).exists());
+    assert!(data.join("blobs").join(&from.id).join(&shared).exists());
+    assert!(data.join("blobs").join(&to.id).join(&sha).exists());
+    assert!(data.join("blobs").join(&to.id).join(&shared).exists());
+}
+
+#[tokio::test]
+async fn migrations_keep_a_copy_and_maintenance_never_migrates() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let state = supersync_server::open(Config::new(data.clone()))
+        .await
+        .unwrap();
+    // Undo the cleanup migration so it is pending again.
+    for sql in [
+        "ALTER TABLE items DROP COLUMN trashed_at",
+        "DROP TABLE cleanup_dismissed",
+        "ALTER TABLE projects DROP COLUMN cleanup_notified_at",
+        "DELETE FROM _sqlx_migrations WHERE version=13",
+    ] {
+        sqlx::query(sql).execute(&state.db).await.unwrap();
+    }
+    state.db.close().await;
+    drop(state);
+    let error = supersync_server::open_existing(Config::new(data.clone()))
+        .await
+        .err()
+        .expect("a schema behind the binary is refused")
+        .to_string();
+    assert!(error.contains("does not match"), "{error}");
+    {
+        let db = sqlx::SqlitePool::connect(&format!(
+            "sqlite://{}",
+            data.join("supersync.sqlite").display()
+        ))
+        .await
+        .unwrap();
+        let applied: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version=13")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(applied, 0, "maintenance commands leave the schema alone");
+        db.close().await;
+    }
+    for old in 1..=3 {
+        std::fs::write(data.join(format!("pre-migrate-{old}.sqlite")), b"old").unwrap();
+    }
+    let state = supersync_server::open(Config::new(data.clone()))
+        .await
+        .unwrap();
+    let copy = data.join("pre-migrate-12.sqlite");
+    let before = sqlx::SqlitePool::connect(&format!("sqlite://{}", copy.display()))
+        .await
+        .unwrap();
+    let latest: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&before)
+        .await
+        .unwrap();
+    assert_eq!(latest, 12, "the copy is the database from before migrating");
+    before.close().await;
+    let mut kept: Vec<String> = std::fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("pre-migrate-"))
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            "pre-migrate-12.sqlite",
+            "pre-migrate-2.sqlite",
+            "pre-migrate-3.sqlite"
+        ]
+    );
+    // Up to date again: maintenance opens it, and a schema from a newer binary is refused.
+    supersync_server::open_existing(Config::new(data.clone()))
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES (99999,'future',1,x'00',0)")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    assert!(
+        supersync_server::open_existing(Config::new(data.clone()))
+            .await
+            .is_err()
+    );
+    assert!(
+        supersync_server::open_existing(Config::new(dir.path().join("empty")))
+            .await
+            .is_err(),
+        "no database is not created by a maintenance command"
+    );
+}

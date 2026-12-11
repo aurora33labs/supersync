@@ -17,9 +17,19 @@ from the trash.
 ## Backups
 
 `supersync-server snapshot --out EMPTY_DIR` writes a consistent copy: `supersync.sqlite`
-(via `VACUUM INTO`), the referenced files under `blobs/`, and `manifest.json`. The scheduled
-backup (see [configuration](configuration.md#backups)) uploads that snapshot with restic and keeps
-7 daily, 4 weekly and 6 monthly copies.
+(via `VACUUM INTO`), the referenced files under `blobs/`, and `manifest.json`. Inside the data
+volume the files are hard links (no extra space); elsewhere they are copied. A file that vanished
+while the snapshot ran (its project was just deleted) is left out with a warning and counted in
+`manifest.json` as `missing_files`. The command uses the database as it is: it never migrates,
+and refuses to run when its version does not match the schema.
+
+The scheduled backup (see [configuration](configuration.md#backups)) writes that snapshot to
+`DATA_DIR/.snapshot`, uploads it with restic, keeps 7 daily, 4 weekly and 6 monthly copies, and
+removes the folder again.
+
+Before applying new migrations the server copies the database to
+`DATA_DIR/pre-migrate-<version>.sqlite` (the three most recent copies are kept); it does not start
+if that copy cannot be made.
 
 Snapshots contain user accounts and session hashes: treat them as private.
 
@@ -31,7 +41,9 @@ Snapshots contain user accounts and session hashes: treat them as private.
    restic -r "$RESTIC_REPOSITORY" restore latest --target ./restored
    ```
 
-2. Check it contains `manifest.json`, `supersync.sqlite` and `blobs/`.
+2. The snapshot sits under its original path, e.g. `./restored/data/.snapshot` (older backups:
+   `./restored/tmp/supersync-snapshot.*`). Check it contains `manifest.json`, `supersync.sqlite`
+   and `blobs/`.
 3. Start a test instance with that folder as `SUPERSYNC_DATA_DIR` on another port and check a few
    projects, versions and downloads.
 4. For the real recovery, stop the service, keep a copy of the current data, put the restored files
@@ -44,7 +56,9 @@ Pending uploads are not part of backups; interrupted uploads must be started aga
 
 Back up first, then deploy the new image. Migrations run on start and are additive. Check `/ready`
 and publish/download something. To roll back, deploy the previous image; if a migration already ran
-and the old version refuses to start, restore the backup taken before the update.
+and the old version refuses to start, restore the backup taken before the update, or stop the
+service and put `pre-migrate-<version>.sqlite` back as `supersync.sqlite` (removing the `-wal` and
+`-shm` files next to it); changes made since the update are lost either way.
 
 ## Accounts
 
