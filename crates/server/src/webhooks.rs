@@ -34,13 +34,34 @@ fn is_public(ip: IpAddr) -> bool {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_public(IpAddr::V4(v4));
             }
-            let first = v6.segments()[0];
+            let seg = v6.segments();
+            let first = seg[0];
+            // Forms that carry an IPv4 address must pass the IPv4 rules for that address:
+            // NAT64 (64:ff9b::/96), 6to4 (2002::/16) and the deprecated IPv4-compatible ::a.b.c.d.
+            let embedded = |hi: u16, lo: u16| {
+                let [a, b] = hi.to_be_bytes();
+                let [c, d] = lo.to_be_bytes();
+                is_public(IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d)))
+            };
+            if first == 0x64 && seg[1] == 0xff9b && seg[2..6] == [0; 4] {
+                return embedded(seg[6], seg[7]);
+            }
+            if first == 0x2002 {
+                return embedded(seg[1], seg[2]);
+            }
+            if seg[..6] == [0; 6] {
+                return embedded(seg[6], seg[7]);
+            }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (first & 0xfe00) == 0xfc00
                 || (first & 0xffc0) == 0xfe80
-                || first == 0x2001 && v6.segments()[1] == 0x0db8)
+                // Site-local, deprecated but still routed on some networks.
+                || (first & 0xffc0) == 0xfec0
+                // The local-use NAT64 prefix (64:ff9b:1::/48) reaches whatever the operator maps.
+                || (first == 0x64 && seg[1] == 0xff9b)
+                || first == 0x2001 && seg[1] == 0x0db8)
         }
     }
 }
@@ -84,6 +105,13 @@ fn sign(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
 }
 
+/// A client bound to one resolved address. A hook's deliveries in one pass share it (and its
+/// connection) while the host still resolves to the same address.
+struct Pinned {
+    host: String,
+    addr: SocketAddr,
+    client: reqwest::Client,
+}
 /// Sends one payload. Returns the HTTP status, or the reason it could not be delivered.
 async fn deliver(
     url: &str,
@@ -91,15 +119,23 @@ async fn deliver(
     event: &str,
     delivery: &str,
     body: &[u8],
+    pinned: &mut Option<Pinned>,
 ) -> std::result::Result<u16, String> {
     let (url, host, addr) = target(url).await.map_err(|e| e.2)?;
-    let client = reqwest::Client::builder()
-        .resolve(host.trim_matches(['[', ']']), addr)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
-        .user_agent(concat!("SuperSync-Webhook/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| e.to_string())?;
+    if !pinned
+        .as_ref()
+        .is_some_and(|p| p.host == host && p.addr == addr)
+    {
+        let client = reqwest::Client::builder()
+            .resolve(host.trim_matches(['[', ']']), addr)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10))
+            .user_agent(concat!("SuperSync-Webhook/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| e.to_string())?;
+        *pinned = Some(Pinned { host, addr, client });
+    }
+    let client = &pinned.as_ref().expect("set above").client;
     let response = client
         .post(url)
         .header("content-type", "application/json")
@@ -149,89 +185,103 @@ fn wants(events: &str, action: &str) -> bool {
     events == "*" || events.split(',').any(|e| e == action)
 }
 
+/// Hooks delivered at the same time; one slow endpoint only holds up its own hook.
+const CONCURRENT_HOOKS: usize = 8;
 /// One pass over every active hook: send what happened since its last delivery, in order. The
-/// first failure stops that hook until its pause is over.
+/// first failure stops that hook until its pause is over. Hooks go in parallel (a slow endpoint
+/// can take 10 s per event), each one strictly in order.
 pub async fn dispatch_once(s: &State) -> Result<()> {
+    use futures_util::StreamExt;
     let now_ts = Utc::now().timestamp();
     let hooks = sqlx::query("SELECT * FROM webhooks WHERE active=1 AND next_attempt<=?")
         .bind(now_ts)
         .fetch_all(&s.db)
         .await?;
-    for hook in hooks {
-        let id: String = hook.get("id");
-        let events: String = hook.get("events");
-        let pending: Vec<i64> = sqlx::query_scalar(
-            "SELECT seq FROM events WHERE project_id=? AND seq>? ORDER BY seq LIMIT ?",
-        )
-        .bind(hook.get::<String, _>("project_id"))
-        .bind(hook.get::<i64, _>("last_seq"))
-        .bind(BATCH)
-        .fetch_all(&s.db)
-        .await?;
-        for seq in pending {
-            let Some((action, body)) = payload(s, seq).await? else {
-                continue;
-            };
-            if !wants(&events, &action) {
-                sqlx::query("UPDATE webhooks SET last_seq=? WHERE id=?")
-                    .bind(seq)
-                    .bind(&id)
-                    .execute(&s.db)
-                    .await?;
-                continue;
+    futures_util::stream::iter(hooks)
+        .for_each_concurrent(CONCURRENT_HOOKS, |hook| async move {
+            if let Err(Error(_, _, message)) = dispatch_hook(s, hook, now_ts).await {
+                tracing::warn!(message, "webhook delivery failed");
             }
-            let started = std::time::Instant::now();
-            let result = deliver(
-                &hook.get::<String, _>("url"),
-                &hook.get::<String, _>("secret"),
-                &action,
-                &seq.to_string(),
-                &body,
-            )
-            .await;
-            let elapsed = started.elapsed().as_millis() as i64;
-            let (status, error) = match &result {
-                Ok(code) if (200..300).contains(code) => (Some(*code as i64), None),
-                Ok(code) => (Some(*code as i64), Some(format!("answered {code}"))),
-                Err(e) => (None, Some(e.clone())),
-            };
-            sqlx::query("INSERT INTO webhook_deliveries(webhook_id,event_seq,action,status,error,duration_ms,created_at) VALUES (?,?,?,?,?,?,?)")
-                .bind(&id).bind(seq).bind(&action).bind(status).bind(&error).bind(elapsed).bind(now())
-                .execute(&s.db).await?;
-            sqlx::query("DELETE FROM webhook_deliveries WHERE webhook_id=? AND id NOT IN (SELECT id FROM webhook_deliveries WHERE webhook_id=? ORDER BY id DESC LIMIT ?)")
-                .bind(&id).bind(&id).bind(KEEP_DELIVERIES)
-                .execute(&s.db).await?;
-            if error.is_none() {
-                sqlx::query("UPDATE webhooks SET last_seq=?,failures=0,next_attempt=0,last_status=?,last_error=NULL,last_delivery_at=? WHERE id=?")
-                    .bind(seq).bind(status).bind(now()).bind(&id)
-                    .execute(&s.db).await?;
-                continue;
-            }
-            // Waits 10 s, 20 s, 40 s… up to an hour; after many failures the hook pauses and
-            // its owner is told.
-            let failures: i64 = hook.get::<i64, _>("failures") + 1;
-            let wait = (10i64 << failures.min(9)).min(3600);
-            let paused = failures >= PAUSE_AFTER;
-            sqlx::query("UPDATE webhooks SET failures=?,next_attempt=?,last_status=?,last_error=?,last_delivery_at=?,active=? WHERE id=?")
-                .bind(failures).bind(now_ts + wait).bind(status).bind(&error).bind(now()).bind(!paused).bind(&id)
-                .execute(&s.db).await?;
-            if paused {
-                let mut tx = s.db.begin().await?;
-                let owner: String = hook.get("created_by");
-                super::comments::notify(
-                    &mut tx,
-                    std::slice::from_ref(&owner),
-                    "webhook_paused",
-                    &hook.get::<String, _>("project_id"),
-                    None,
-                    None,
-                    Some(&hook.get::<String, _>("url")),
-                )
+        })
+        .await;
+    Ok(())
+}
+async fn dispatch_hook(s: &State, hook: sqlx::sqlite::SqliteRow, now_ts: i64) -> Result<()> {
+    let id: String = hook.get("id");
+    let mut pinned = None;
+    let events: String = hook.get("events");
+    let pending: Vec<i64> = sqlx::query_scalar(
+        "SELECT seq FROM events WHERE project_id=? AND seq>? ORDER BY seq LIMIT ?",
+    )
+    .bind(hook.get::<String, _>("project_id"))
+    .bind(hook.get::<i64, _>("last_seq"))
+    .bind(BATCH)
+    .fetch_all(&s.db)
+    .await?;
+    for seq in pending {
+        let Some((action, body)) = payload(s, seq).await? else {
+            continue;
+        };
+        if !wants(&events, &action) {
+            sqlx::query("UPDATE webhooks SET last_seq=? WHERE id=?")
+                .bind(seq)
+                .bind(&id)
+                .execute(&s.db)
                 .await?;
-                tx.commit().await?;
-            }
-            break;
+            continue;
         }
+        let started = std::time::Instant::now();
+        let result = deliver(
+            &hook.get::<String, _>("url"),
+            &hook.get::<String, _>("secret"),
+            &action,
+            &seq.to_string(),
+            &body,
+            &mut pinned,
+        )
+        .await;
+        let elapsed = started.elapsed().as_millis() as i64;
+        let (status, error) = match &result {
+            Ok(code) if (200..300).contains(code) => (Some(*code as i64), None),
+            Ok(code) => (Some(*code as i64), Some(format!("answered {code}"))),
+            Err(e) => (None, Some(e.clone())),
+        };
+        sqlx::query("INSERT INTO webhook_deliveries(webhook_id,event_seq,action,status,error,duration_ms,created_at) VALUES (?,?,?,?,?,?,?)")
+            .bind(&id).bind(seq).bind(&action).bind(status).bind(&error).bind(elapsed).bind(now())
+            .execute(&s.db).await?;
+        sqlx::query("DELETE FROM webhook_deliveries WHERE webhook_id=? AND id NOT IN (SELECT id FROM webhook_deliveries WHERE webhook_id=? ORDER BY id DESC LIMIT ?)")
+            .bind(&id).bind(&id).bind(KEEP_DELIVERIES)
+            .execute(&s.db).await?;
+        if error.is_none() {
+            sqlx::query("UPDATE webhooks SET last_seq=?,failures=0,next_attempt=0,last_status=?,last_error=NULL,last_delivery_at=? WHERE id=?")
+                .bind(seq).bind(status).bind(now()).bind(&id)
+                .execute(&s.db).await?;
+            continue;
+        }
+        // Waits 10 s, 20 s, 40 s… up to an hour; after many failures the hook pauses and
+        // its owner is told.
+        let failures: i64 = hook.get::<i64, _>("failures") + 1;
+        let wait = (10i64 << failures.min(9)).min(3600);
+        let paused = failures >= PAUSE_AFTER;
+        sqlx::query("UPDATE webhooks SET failures=?,next_attempt=?,last_status=?,last_error=?,last_delivery_at=?,active=? WHERE id=?")
+            .bind(failures).bind(now_ts + wait).bind(status).bind(&error).bind(now()).bind(!paused).bind(&id)
+            .execute(&s.db).await?;
+        if paused {
+            let mut tx = s.db.begin().await?;
+            let owner: String = hook.get("created_by");
+            super::comments::notify(
+                &mut tx,
+                std::slice::from_ref(&owner),
+                "webhook_paused",
+                &hook.get::<String, _>("project_id"),
+                None,
+                None,
+                Some(&hook.get::<String, _>("url")),
+            )
+            .await?;
+            tx.commit().await?;
+        }
+        break;
     }
     Ok(())
 }
@@ -420,6 +470,7 @@ pub async fn test(
         "ping",
         "ping",
         &body,
+        &mut None,
     )
     .await;
     let ms = started.elapsed().as_millis() as i64;
@@ -473,10 +524,25 @@ mod tests {
             "fd00::1",
             "fe80::1",
             "::ffff:127.0.0.1",
+            "fec0::1",
+            "64:ff9b::7f00:1",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b:1::1",
+            "2002:7f00:1::",
+            "2002:c0a8:101::1",
+            "::127.0.0.1",
+            "::10.0.0.1",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["1.1.1.1", "203.0.114.1", "2606:4700::1111"] {
+        // Embedded IPv4 addresses are judged as IPv4.
+        for ip in [
+            "1.1.1.1",
+            "203.0.114.1",
+            "2606:4700::1111",
+            "64:ff9b::808:808",
+            "2002:808:808::1",
+        ] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
     }
