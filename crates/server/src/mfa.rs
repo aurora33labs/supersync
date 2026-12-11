@@ -315,6 +315,9 @@ pub(crate) async fn challenge_for(s: &State, user: &str) -> Result<Option<String
     if on.is_none() {
         return Ok(None);
     }
+    if guard::mfa_blocked(s, user) {
+        return Err(guard::too_many_attempts());
+    }
     let challenge = secret();
     sqlx::query("INSERT INTO mfa_challenges(hash,user_id,expires_at) VALUES (?,?,?)")
         .bind(hash(&challenge))
@@ -350,8 +353,13 @@ pub async fn answer(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(expired)?;
+    // Refused without using up a try: the transaction rolls back.
+    if guard::mfa_blocked(&s, &user) {
+        return Err(guard::too_many_attempts());
+    }
     if !second_factor(&mut tx, &user, &input.code).await? {
         tx.commit().await?;
+        guard::mfa_failed(&s, &user);
         super::audit::note(&s, None, "mfa_failed", Some(&user), Some(&ip), None).await;
         return Err(Error::bad("That code is not right").code("wrong_code"));
     }
