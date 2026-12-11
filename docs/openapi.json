@@ -9053,7 +9053,26 @@
     },
     "/me/totp/setup": {
       "post": {
-        "summary": "Start two-step sign-in: a secret, its otpauth URI and a QR code (SVG)",
+        "summary": "Start two-step sign-in: a secret, its otpauth URI and a QR code (SVG). Needs your current password",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "password"
+                ],
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "description": "Your current password"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "secret, uri, qr_svg",
@@ -9140,7 +9159,7 @@
     },
     "/me/totp/enable": {
       "post": {
-        "summary": "Turn two-step sign-in on with a first code; returns ten recovery codes once",
+        "summary": "Turn two-step sign-in on with a first code; returns ten recovery codes once. Needs your current password",
         "requestBody": {
           "required": true,
           "content": {
@@ -9148,10 +9167,18 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "password": {
+                    "type": "string",
+                    "description": "Your current password"
+                  },
                   "code": {
                     "type": "string"
                   }
-                }
+                },
+                "required": [
+                  "password",
+                  "code"
+                ]
               }
             }
           }
@@ -9648,6 +9675,10 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "current_password": {
+                    "type": "string",
+                    "description": "Your current password; needed for any change except resending the link to an address already on the account"
                   }
                 }
               }

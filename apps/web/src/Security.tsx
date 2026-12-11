@@ -13,22 +13,16 @@ import { Button, Callout, ConfirmDialog, CopyField, Dialog, Field, PasswordInput
 export function EmailCard() {
   const { me, reloadMe, instance } = useApp();
   const [email, setEmail] = useState(me.email ?? '');
-  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [password, setPassword] = useState('');
   if (!instance.email) return null;
   const changed = email.trim() !== (me.email ?? '');
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await api.setEmail(email.trim() || null);
-      await reloadMe();
-      toast(email.trim() ? t('email.sent', { email: email.trim() }) : t('email.removed'));
-      if (email.trim() && me.email_verified) setEmail(me.email ?? '');
-    } catch (err) {
-      toast(errorText(err), 'error');
-    } finally {
-      setBusy(false);
-    }
+  // The address can reset the password, so changing it asks for the password first.
+  async function save() {
+    await api.setEmail(email.trim() || null, password);
+    await reloadMe();
+    toast(email.trim() ? t('email.sent', { email: email.trim() }) : t('email.removed'));
+    if (email.trim() && me.email_verified) setEmail(me.email ?? '');
   }
   async function toggle(on: boolean) {
     try {
@@ -39,7 +33,7 @@ export function EmailCard() {
     }
   }
   return (
-    <form className="card" onSubmit={save}>
+    <form className="card" onSubmit={(e) => (e.preventDefault(), setConfirming(true))}>
       <div className="card-header">
         <div>
           <h2>
@@ -83,10 +77,22 @@ export function EmailCard() {
         {me.email && !me.email_verified && !changed && (
           <Button onClick={() => api.setEmail(me.email).then(() => toast(t('email.sent', { email: me.email! })), (e) => toast(errorText(e), 'error'))}>{t('email.resend')}</Button>
         )}
-        <Button type="submit" variant="primary" loading={busy} disabled={!changed}>
+        <Button type="submit" variant="primary" disabled={!changed}>
           {t('common.save')}
         </Button>
       </div>
+      {confirming && (
+        <ConfirmDialog
+          danger={false}
+          title={t('email.confirmTitle')}
+          description={t('email.confirmHint')}
+          confirmLabel={t('common.save')}
+          onConfirm={save}
+          onClose={() => (setConfirming(false), setPassword(''))}
+        >
+          <Field label={t('auth.password')}>{(id) => <PasswordInput id={id} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
+        </ConfirmDialog>
+      )}
     </form>
   );
 }
@@ -103,6 +109,9 @@ function RecoveryCodes({ codes, onClose }: { codes: string[]; onClose: () => voi
 export function TwoStepCard() {
   const { me, reloadMe } = useApp();
   const [setup, setSetup] = useState<{ secret: string; qr_svg: string } | null>(null);
+  // Asked once before setup and sent again to turn it on.
+  const [starting, setStarting] = useState(false);
+  const [setupPassword, setSetupPassword] = useState('');
   const [code, setCode] = useState('');
   const [codes, setCodes] = useState<string[] | null>(null);
   const [disabling, setDisabling] = useState(false);
@@ -110,20 +119,17 @@ export function TwoStepCard() {
   const [password, setPassword] = useState('');
   const [offCode, setOffCode] = useState('');
   const [busy, setBusy] = useState(false);
-  async function start() {
-    try {
-      setSetup(await api.totpSetup());
-    } catch (e) {
-      toast(errorText(e), 'error');
-    }
+  function cancelSetup() {
+    setSetup(null);
+    setSetupPassword('');
+    setCode('');
   }
   async function enable(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
-      const r = await api.totpEnable(code.trim());
-      setSetup(null);
-      setCode('');
+      const r = await api.totpEnable(setupPassword, code.trim());
+      cancelSetup();
       setCodes(r.recovery_codes);
       await reloadMe();
     } catch (err) {
@@ -154,7 +160,7 @@ export function TwoStepCard() {
                 {(id) => <input id={id} className="input code-input" autoComplete="one-time-code" inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} maxLength={8} required />}
               </Field>
               <div className="row">
-                <Button onClick={() => setSetup(null)}>{t('common.cancel')}</Button>
+                <Button onClick={cancelSetup}>{t('common.cancel')}</Button>
                 <Button type="submit" variant="primary" loading={busy} disabled={code.trim().length < 6}>
                   {t('totp.enable')}
                 </Button>
@@ -174,13 +180,25 @@ export function TwoStepCard() {
               </Button>
             </>
           ) : (
-            <Button variant="primary" icon={ShieldCheck} onClick={start}>
+            <Button variant="primary" icon={ShieldCheck} onClick={() => setStarting(true)}>
               {t('totp.setUp')}
             </Button>
           )}
         </div>
       )}
       {codes && <RecoveryCodes codes={codes} onClose={() => setCodes(null)} />}
+      {starting && (
+        <ConfirmDialog
+          danger={false}
+          title={t('totp.setUp')}
+          description={t('totp.passwordHint')}
+          confirmLabel={t('common.continue')}
+          onConfirm={async () => setSetup(await api.totpSetup(setupPassword))}
+          onClose={() => setStarting(false)}
+        >
+          <Field label={t('auth.password')}>{(id) => <PasswordInput id={id} autoComplete="current-password" value={setupPassword} onChange={(e) => setSetupPassword(e.target.value)} />}</Field>
+        </ConfirmDialog>
+      )}
       {disabling && (
         <ConfirmDialog
           title={t('totp.disableTitle')}

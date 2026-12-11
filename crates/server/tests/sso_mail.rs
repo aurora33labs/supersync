@@ -277,14 +277,29 @@ async fn email_verification_forgot_password_and_digests() {
     );
     let sam = s.account("sam").await;
     let (status, _) = s
-        .call("POST", "/me/email", &sam, json!({"email":"not-an-address"}))
+        .call(
+            "POST",
+            "/me/email",
+            &sam,
+            json!({"email":"not-an-address","current_password":"a-long-test-password"}),
+        )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A stolen session alone can't point the account at another address.
+    for body in [
+        json!({"email":"thief@example.com"}),
+        json!({"email":"thief@example.com","current_password":"not-the-password"}),
+        json!({"email":null}),
+    ] {
+        let (status, body) = s.call("POST", "/me/email", &sam, body).await;
+        assert_eq!(body["code"], "wrong_password", "{status}");
+    }
+    assert!(inbox.lock().unwrap().is_empty());
     s.ok(
         "POST",
         "/me/email",
         &sam,
-        json!({"email":"sam@example.com"}),
+        json!({"email":"sam@example.com","current_password":"a-long-test-password"}),
     )
     .await;
     let mail = inbox.lock().unwrap().pop().unwrap();
@@ -406,7 +421,7 @@ async fn a_new_email_takes_over_only_once_verified() {
         "POST",
         "/me/email",
         &sam,
-        json!({"email":"old@example.com"}),
+        json!({"email":"old@example.com","current_password":"a-long-test-password"}),
     )
     .await;
     let code = link_in(&inbox.lock().unwrap().pop().unwrap(), "verify");
@@ -418,7 +433,7 @@ async fn a_new_email_takes_over_only_once_verified() {
         "POST",
         "/me/email",
         &sam,
-        json!({"email":"new@example.com"}),
+        json!({"email":"new@example.com","current_password":"a-long-test-password"}),
     )
     .await;
     let mail = inbox.lock().unwrap().pop().unwrap();
@@ -427,6 +442,15 @@ async fn a_new_email_takes_over_only_once_verified() {
     assert_eq!(me["email"], "old@example.com");
     assert_eq!(me["email_verified"], true);
     assert_eq!(me["pending_email"], "new@example.com");
+    // Sending the link again to the pending address changes nothing, so it needs no password.
+    s.ok(
+        "POST",
+        "/me/email",
+        &sam,
+        json!({"email":"new@example.com"}),
+    )
+    .await;
+    let mail = inbox.lock().unwrap().pop().unwrap();
 
     // Cancelling drops the pending address and its link.
     s.ok("DELETE", "/me/email", &sam, Value::Null).await;
@@ -445,7 +469,7 @@ async fn a_new_email_takes_over_only_once_verified() {
         "POST",
         "/me/email",
         &sam,
-        json!({"email":"new@example.com"}),
+        json!({"email":"new@example.com","current_password":"a-long-test-password"}),
     )
     .await;
     let code = link_in(&inbox.lock().unwrap().pop().unwrap(), "verify");

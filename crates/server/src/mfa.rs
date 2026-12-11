@@ -1,6 +1,6 @@
 //! Two-step sign-in with an authenticator app (TOTP, RFC 6238: SHA-1, 6 digits, 30 seconds) and
 //! single-use recovery codes. A password alone then only opens a five-minute challenge.
-use super::auth::{Caller, session, session_response, verify};
+use super::auth::{Caller, check_password, session, session_response};
 use super::guard::{self, ClientIp};
 use super::*;
 use axum::extract::State as ExtractState;
@@ -92,12 +92,20 @@ async fn store_recovery(
     Ok(codes)
 }
 
+#[derive(Deserialize)]
+pub struct Password {
+    pub password: String,
+}
 /// `POST /api/v1/me/totp/setup`: a new secret to scan, active only after `enable` confirms a code.
+/// Both steps need the password: a stolen session must not lock the owner out with its own app.
 pub async fn setup(
     ExtractState(s): ExtractState<State>,
+    ip: ClientIp,
     caller: Caller,
+    Json(input): Json<Password>,
 ) -> Result<Json<serde_json::Value>> {
     caller.human()?;
+    check_password(&s, &ip, &caller, &input.password).await?;
     let enabled: Option<String> = sqlx::query_scalar("SELECT totp_secret FROM users WHERE id=?")
         .bind(&caller.user)
         .fetch_one(&s.db)
@@ -143,6 +151,7 @@ pub async fn setup(
 }
 #[derive(Deserialize)]
 pub struct Confirm {
+    pub password: String,
     pub code: String,
 }
 /// `POST /api/v1/me/totp/enable`: turns it on with a first code; returns the recovery codes once.
@@ -154,6 +163,7 @@ pub async fn enable(
 ) -> Result<Json<serde_json::Value>> {
     caller.human()?;
     guard::code_attempt(&s, &ip, "totp")?;
+    check_password(&s, &ip, &caller, &input.password).await?;
     let pending: Option<String> = sqlx::query_scalar("SELECT totp_pending FROM users WHERE id=?")
         .bind(&caller.user)
         .fetch_one(&s.db)
@@ -195,17 +205,6 @@ pub struct WithPassword {
     pub password: String,
     pub code: Option<String>,
 }
-async fn check_password(s: &State, ip: &ClientIp, caller: &Caller, password: String) -> Result<()> {
-    guard::password_attempt(s, ip, &caller.username)?;
-    let encoded: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=?")
-        .bind(&caller.user)
-        .fetch_one(&s.db)
-        .await?;
-    if password.len() > 1024 || !verify(s, Some(encoded), password).await? {
-        return Err(Error::bad("The password is not correct").code("wrong_password"));
-    }
-    Ok(())
-}
 /// `POST /api/v1/me/totp/disable`: needs the password and a current code (or a recovery code).
 pub async fn disable(
     ExtractState(s): ExtractState<State>,
@@ -214,7 +213,7 @@ pub async fn disable(
     Json(input): Json<WithPassword>,
 ) -> Result<StatusCode> {
     caller.human()?;
-    check_password(&s, &ip, &caller, input.password).await?;
+    check_password(&s, &ip, &caller, &input.password).await?;
     let mut tx = s.db.begin().await?;
     if !second_factor(&mut tx, &caller.user, input.code.as_deref().unwrap_or("")).await? {
         return Err(Error::bad("That code is not right").code("wrong_code"));
@@ -249,7 +248,7 @@ pub async fn regenerate(
     Json(input): Json<WithPassword>,
 ) -> Result<Json<serde_json::Value>> {
     caller.human()?;
-    check_password(&s, &ip, &caller, input.password).await?;
+    check_password(&s, &ip, &caller, &input.password).await?;
     let mut tx = s.db.begin().await?;
     let on: Option<String> = sqlx::query_scalar("SELECT totp_secret FROM users WHERE id=?")
         .bind(&caller.user)

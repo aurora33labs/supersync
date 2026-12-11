@@ -374,6 +374,32 @@ pub(crate) async fn verify(s: &State, encoded: Option<String>, password: String)
     .await
     .map_err(|_| Error::unauthorized())
 }
+/// Confirms the signed-in person's password before a sensitive change (email, two-step
+/// sign-in, closing the account), so a stolen session alone can't take the account over.
+/// Accounts that sign in only through single sign-on have no password: they get a reset link
+/// from an administrator first, as for unlinking their last provider.
+pub(crate) async fn check_password(
+    s: &State,
+    ip: &ClientIp,
+    caller: &Caller,
+    password: &str,
+) -> Result<()> {
+    guard::password_attempt(s, ip, &caller.username)?;
+    let encoded: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=?")
+        .bind(&caller.user)
+        .fetch_one(&s.db)
+        .await?;
+    if encoded == "!sso" {
+        return Err(Error::bad(
+            "Set a password first (ask an administrator for a reset link) to change this",
+        )
+        .code("needs_password"));
+    }
+    if password.len() > 1024 || !verify(s, Some(encoded), password.to_string()).await? {
+        return Err(Error::bad("The password is not correct").code("wrong_password"));
+    }
+    Ok(())
+}
 pub async fn login(
     ExtractState(s): ExtractState<State>,
     ip: ClientIp,
@@ -642,6 +668,11 @@ pub async fn change_password(
     let mut tx = s.db.begin().await?;
     sqlx::query("UPDATE users SET password_hash=? WHERE id=?")
         .bind(ph)
+        .bind(&caller.user)
+        .execute(&mut *tx)
+        .await?;
+    // A reset code asked for before the change must not undo it.
+    sqlx::query("DELETE FROM reset_codes WHERE user_id=?")
         .bind(&caller.user)
         .execute(&mut *tx)
         .await?;
@@ -973,6 +1004,11 @@ pub async fn reset_password(
     .ok_or_else(|| Error::bad("The code is invalid or expired").code("invalid_code"))?;
     sqlx::query("UPDATE users SET password_hash=? WHERE id=?")
         .bind(ph)
+        .bind(&user)
+        .execute(&mut *tx)
+        .await?;
+    // Any other code sent earlier stops working too.
+    sqlx::query("DELETE FROM reset_codes WHERE user_id=?")
         .bind(&user)
         .execute(&mut *tx)
         .await?;

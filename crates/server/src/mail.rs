@@ -1,6 +1,6 @@
 //! Email over SMTP (optional): address verification, "forgot password" links and a digest of
 //! notifications. Without `SUPERSYNC_SMTP_URL` all of it stays off and the web app hides it.
-use super::auth::Caller;
+use super::auth::{Caller, check_password};
 use super::guard::{self, ClientIp};
 use super::*;
 use axum::extract::State as ExtractState;
@@ -94,9 +94,12 @@ pub(crate) async fn send(s: &State, to: &str, subject: &str, text: String) -> Re
 #[derive(Deserialize)]
 pub struct EmailInput {
     pub email: Option<String>,
+    /// Needed for any change; resending the link to an address already on the account doesn't.
+    pub current_password: Option<String>,
 }
 /// `POST /api/v1/me/email`: sets (or clears) your address and emails a link to verify it. A
-/// verified address is only replaced once the new one is verified.
+/// verified address is only replaced once the new one is verified. Changing it needs the password,
+/// since the address can then reset it.
 pub async fn set_email(
     ExtractState(s): ExtractState<State>,
     ip: ClientIp,
@@ -109,6 +112,17 @@ pub async fn set_email(
         .as_deref()
         .map(str::trim)
         .filter(|e| !e.is_empty());
+    let (current, verified, pending): (Option<String>, bool, Option<String>) =
+        sqlx::query_as("SELECT email,email_verified,pending_email FROM users WHERE id=?")
+            .bind(&caller.user)
+            .fetch_one(&s.db)
+            .await?;
+    let resend = email.is_some()
+        && (email == pending.as_deref() || (!verified && email == current.as_deref()));
+    if !resend {
+        let password = input.current_password.as_deref().unwrap_or_default();
+        check_password(&s, &ip, &caller, password).await?;
+    }
     let Some(email) = email else {
         sqlx::query("UPDATE users SET email=NULL,email_verified=0,pending_email=NULL WHERE id=?")
             .bind(&caller.user)
@@ -134,11 +148,6 @@ pub async fn set_email(
     guard::code_attempt(&s, &ip, "email")?;
     let code = secret();
     let url = link(&s, &format!("/verify#{code}"))?;
-    let (current, verified): (Option<String>, bool) =
-        sqlx::query_as("SELECT email,email_verified FROM users WHERE id=?")
-            .bind(&caller.user)
-            .fetch_one(&s.db)
-            .await?;
     if verified && current.as_deref() == Some(email) {
         cancel(&s, &caller.user).await?;
         return Ok(StatusCode::NO_CONTENT);
