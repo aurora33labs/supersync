@@ -551,6 +551,75 @@ async fn snapshot_links_blobs_and_survives_a_missing_file() {
 }
 
 #[tokio::test]
+async fn moving_a_publication_frees_the_old_project_storage() {
+    let f = Fixture::new().await;
+    let from = f.project().await;
+    let to = f.project().await;
+    let (item, sha) = publish_file(&f, &from.id, b"moving file").await;
+    // The same file in another publication of the old project stays there.
+    let (_, shared) = publish_file(&f, &from.id, b"shared file").await;
+    let other = {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("shared.bin");
+        tokio::fs::write(&source, b"shared file").await.unwrap();
+        f.client
+            .upload(
+                &from.id,
+                &source,
+                &dir.path().join("checkpoint"),
+                &TransferControl::default(),
+            )
+            .await
+            .unwrap()
+    };
+    let attach = Publication {
+        upload_ids: vec![other],
+        kind: "file".into(),
+        ..note("With shared", "")
+    };
+    let with_shared = f.client.publish(&from.id, &attach, "both").await.unwrap();
+    let _: serde_json::Value = f
+        .client
+        .call(
+            Method::POST,
+            &format!("/items/{}/move", with_shared.id),
+            Some(&json!({"project": to.id})),
+        )
+        .await
+        .unwrap();
+    let _: serde_json::Value = f
+        .client
+        .call(
+            Method::POST,
+            &format!("/items/{item}/move"),
+            Some(&json!({"project": to.id})),
+        )
+        .await
+        .unwrap();
+    let usage = |project: String| {
+        let client = &f.client;
+        async move {
+            let body: serde_json::Value = client
+                .call(Method::GET, &format!("/projects/{project}/usage"), None)
+                .await
+                .unwrap();
+            body["used_bytes"].as_i64().unwrap()
+        }
+    };
+    // Only the publication still in the old project counts there, and nothing is counted twice.
+    assert_eq!(usage(from.id.clone()).await, b"shared file".len() as i64);
+    assert_eq!(
+        usage(to.id.clone()).await,
+        (b"moving file".len() + b"shared file".len()) as i64
+    );
+    let data = &f.state.config.data_dir;
+    assert!(!data.join("blobs").join(&from.id).join(&sha).exists());
+    assert!(data.join("blobs").join(&from.id).join(&shared).exists());
+    assert!(data.join("blobs").join(&to.id).join(&sha).exists());
+    assert!(data.join("blobs").join(&to.id).join(&shared).exists());
+}
+
+#[tokio::test]
 async fn migrations_keep_a_copy_and_maintenance_never_migrates() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();

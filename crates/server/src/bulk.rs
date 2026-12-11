@@ -135,7 +135,7 @@ pub struct Move {
 }
 /// `POST /api/v1/items/{item}/move`: moves a publication, its versions, files, comments and links
 /// to another project where the caller can also write. Files are copied into the new project's
-/// storage; the old copies go with the next cleanup.
+/// storage; the old copies go as soon as nothing in the old project uses them.
 pub async fn move_item(
     ExtractState(s): ExtractState<State>,
     caller: Caller,
@@ -191,6 +191,12 @@ pub async fn move_item(
             .bind(old)
             .execute(&mut *tx)
             .await?;
+        // Left unattached, the old upload would count against the old project's storage for a
+        // week; other publications may still use it.
+        sqlx::query("DELETE FROM uploads WHERE id=? AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.upload_id=uploads.id)")
+            .bind(old)
+            .execute(&mut *tx)
+            .await?;
     }
     // Statuses belong to each project: keep one with the same name, else start over.
     let current: Option<String> = sqlx::query_scalar(
@@ -217,6 +223,18 @@ pub async fn move_item(
     event_tx(&mut tx, &from, Some(&item), "moved_out", &caller).await?;
     event_tx(&mut tx, &input.project, Some(&item), "moved_in", &caller).await?;
     tx.commit().await?;
+    // The new project has its own link or copy; the old file goes once no upload there uses it.
+    for (_, _, u) in &copies {
+        let sha: String = u.get("sha256");
+        if !super::transfers::blob_in_use(&s, &from, &sha).await? {
+            let stale = super::transfers::blob_path(&s, &from, &sha);
+            if let Err(error) = tokio::fs::remove_file(&stale).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, "could not remove a moved file");
+            }
+        }
+    }
     Ok(Json(
         serde_json::json!({"id": item, "project_id": input.project}),
     ))
