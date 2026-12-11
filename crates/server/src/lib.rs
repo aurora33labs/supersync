@@ -111,6 +111,8 @@ pub struct App {
     pub maintenance_at: std::sync::atomic::AtomicI64,
     /// Last SMTP probe for `/api/aurora/health`, reused for a minute.
     pub smtp_probe: std::sync::Mutex<Option<(std::time::Instant, health::Check)>>,
+    /// When and from where each token's use was last written, so most requests skip the write.
+    pub token_uses: std::sync::Mutex<HashMap<String, (std::time::Instant, String)>>,
 }
 pub type State = Arc<App>;
 
@@ -242,6 +244,7 @@ pub async fn open(config: Config) -> anyhow::Result<State> {
         oidc_discovery: Default::default(),
         maintenance_at: Default::default(),
         smtp_probe: Default::default(),
+        token_uses: Default::default(),
     }))
 }
 pub fn router(state: State) -> Router {

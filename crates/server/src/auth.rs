@@ -51,8 +51,30 @@ impl FromRequestParts<State> for Caller {
     }
 }
 impl Caller {
-    /// Record when and from where the token was last used, at most once a minute.
+    /// Record when and from where the token was last used, at most once a minute. Uses already
+    /// written from the same address are remembered in memory, so most requests take no write
+    /// lock at all.
     pub async fn touch(&self, s: &State, ip: &ClientIp) {
+        const EVERY: Duration = Duration::from_secs(60);
+        const TRACKED: usize = 10_000;
+        {
+            let mut seen = s.token_uses.lock().unwrap_or_else(|e| e.into_inner());
+            let at = std::time::Instant::now();
+            if let Some((last, last_ip)) = seen.get(&self.token_hash)
+                && at.duration_since(*last) < EVERY
+                && *last_ip == ip.0
+            {
+                return;
+            }
+            // Bounded: forget entries past the minute, and everything if that is not enough.
+            if seen.len() >= TRACKED {
+                seen.retain(|_, (last, _)| at.duration_since(*last) < EVERY);
+                if seen.len() >= TRACKED {
+                    seen.clear();
+                }
+            }
+            seen.insert(self.token_hash.clone(), (at, ip.0.clone()));
+        }
         let now = Utc::now().timestamp();
         let result = sqlx::query("UPDATE tokens SET last_used_at=?,last_ip=? WHERE hash=? AND (last_used_at IS NULL OR last_used_at<? OR last_ip IS NOT ?)")
             .bind(now)
