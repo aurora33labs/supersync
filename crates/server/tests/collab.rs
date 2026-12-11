@@ -705,12 +705,14 @@ async fn two_step_sign_in() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Kept so the replay below sends the same code even if a 30-second step passes meanwhile.
+    let used = code(&secret, 0);
     let enabled = s
         .ok(
             "POST",
             "/me/totp/enable",
             &sam,
-            json!({"password":"a-long-test-password","code": code(&secret, 0)}),
+            json!({"password":"a-long-test-password","code": used}),
         )
         .await;
     let recovery: Vec<String> = serde_json::from_value(enabled["recovery_codes"].clone()).unwrap();
@@ -741,7 +743,7 @@ async fn two_step_sign_in() {
             "POST",
             "/auth/mfa",
             "",
-            json!({"challenge":challenge,"code":code(&secret, 0)}),
+            json!({"challenge":challenge,"code":used}),
         )
         .await;
     assert_eq!(body["code"], "wrong_code", "{status}");

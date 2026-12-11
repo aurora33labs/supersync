@@ -626,12 +626,14 @@ async fn migrations_keep_a_copy_and_maintenance_never_migrates() {
     let state = supersync_server::open(Config::new(data.clone()))
         .await
         .unwrap();
-    // Undo the cleanup migration so it is pending again.
+    // Undo the latest migration so it is pending again.
     for sql in [
-        "ALTER TABLE items DROP COLUMN trashed_at",
-        "DROP TABLE cleanup_dismissed",
-        "ALTER TABLE projects DROP COLUMN cleanup_notified_at",
-        "DELETE FROM _sqlx_migrations WHERE version=13",
+        "DROP TRIGGER uploads_used_insert",
+        "DROP TRIGGER uploads_used_delete",
+        "DROP TRIGGER uploads_used_size",
+        "DROP TABLE storage_used",
+        "DROP INDEX uploads_pending",
+        "DELETE FROM _sqlx_migrations WHERE version=14",
     ] {
         sqlx::query(sql).execute(&state.db).await.unwrap();
     }
@@ -651,7 +653,7 @@ async fn migrations_keep_a_copy_and_maintenance_never_migrates() {
         .await
         .unwrap();
         let applied: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version=13")
+            sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version=14")
                 .fetch_one(&db)
                 .await
                 .unwrap();
@@ -664,7 +666,7 @@ async fn migrations_keep_a_copy_and_maintenance_never_migrates() {
     let state = supersync_server::open(Config::new(data.clone()))
         .await
         .unwrap();
-    let copy = data.join("pre-migrate-12.sqlite");
+    let copy = data.join("pre-migrate-13.sqlite");
     let before = sqlx::SqlitePool::connect(&format!("sqlite://{}", copy.display()))
         .await
         .unwrap();
@@ -672,7 +674,7 @@ async fn migrations_keep_a_copy_and_maintenance_never_migrates() {
         .fetch_one(&before)
         .await
         .unwrap();
-    assert_eq!(latest, 12, "the copy is the database from before migrating");
+    assert_eq!(latest, 13, "the copy is the database from before migrating");
     before.close().await;
     let mut kept: Vec<String> = std::fs::read_dir(&data)
         .unwrap()
@@ -683,7 +685,7 @@ async fn migrations_keep_a_copy_and_maintenance_never_migrates() {
     assert_eq!(
         kept,
         [
-            "pre-migrate-12.sqlite",
+            "pre-migrate-13.sqlite",
             "pre-migrate-2.sqlite",
             "pre-migrate-3.sqlite"
         ]
