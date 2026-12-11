@@ -1,6 +1,7 @@
 //! Public read-only links to one publication, for people without an account. A link shows a fixed
 //! version or always the latest, can expire and can ask for a password. Revoking it, trashing the
-//! item or losing access to the project ends it.
+//! item, or its creator losing write access to the item's project (removed, made a reader,
+//! deactivated or deleted) ends it.
 use super::auth::{Caller, hashed, verify};
 use super::content::{item_project, read_revision};
 use super::guard::{self, ClientIp};
@@ -149,12 +150,16 @@ struct Shared {
     password: Option<String>,
     expires: Option<i64>,
 }
-/// Resolves a public token; the publication must still exist outside the trash.
+/// Resolves a public token; the publication must still exist outside the trash, and whoever made
+/// the link must still be an active account able to edit it (an editor or owner of the item's
+/// current project, or an administrator), as when they created it.
 async fn resolve(s: &State, token: &str) -> Result<Shared> {
     if token.len() > 128 {
         return Err(gone());
     }
-    let r = sqlx::query("SELECT sh.id,sh.item_id,sh.version,sh.password_hash,sh.expires_at FROM shares sh JOIN items i ON i.id=sh.item_id WHERE sh.hash=? AND i.trashed=0 AND (sh.expires_at IS NULL OR sh.expires_at>?)")
+    let r = sqlx::query("SELECT sh.id,sh.item_id,sh.version,sh.password_hash,sh.expires_at FROM shares sh JOIN items i ON i.id=sh.item_id JOIN users u ON u.id=sh.created_by \
+         WHERE sh.hash=? AND i.trashed=0 AND (sh.expires_at IS NULL OR sh.expires_at>?) AND u.disabled=0 \
+         AND (u.admin=1 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id=i.project_id AND m.user_id=sh.created_by AND m.role!='reader'))")
         .bind(hash(token))
         .bind(Utc::now().timestamp())
         .fetch_optional(&s.db)

@@ -408,7 +408,13 @@ pub fn schedule(s: State) {
     });
 }
 pub async fn digest_once(s: &State) -> Result<()> {
-    let rows = sqlx::query("SELECT n.id,n.user_id,n.kind,n.detail,n.item_id,n.project_id,u.email,u.email_verified,u.notify_email,u.disabled,p.name AS project_name,a.display_name AS actor,(SELECT r.title FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head WHERE i.id=n.item_id) AS title FROM notifications n JOIN users u ON u.id=n.user_id LEFT JOIN projects p ON p.id=n.project_id LEFT JOIN users a ON a.id=n.actor_id WHERE n.emailed=0 AND n.read_at IS NULL ORDER BY n.user_id,n.created_at LIMIT 500")
+    // Current names only while the recipient can still see the project, as in the inbox.
+    let rows = sqlx::query(
+        "SELECT n.id,n.user_id,n.kind,n.detail,n.item_id,n.project_id,u.email,u.email_verified,u.notify_email,u.disabled,a.display_name AS actor,\
+         (SELECT p.name FROM projects p WHERE p.id=n.project_id AND (u.admin=1 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id=p.id AND m.user_id=n.user_id))) AS project_name,\
+         (SELECT r.title FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head WHERE i.id=n.item_id AND (u.admin=1 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id=i.project_id AND m.user_id=n.user_id))) AS title \
+         FROM notifications n JOIN users u ON u.id=n.user_id LEFT JOIN users a ON a.id=n.actor_id WHERE n.emailed=0 AND n.read_at IS NULL ORDER BY n.user_id,n.created_at LIMIT 500",
+    )
         .fetch_all(&s.db)
         .await?;
     if rows.is_empty() {
