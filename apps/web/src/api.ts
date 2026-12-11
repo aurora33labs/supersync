@@ -147,8 +147,9 @@ export const api = {
   createShare: (item: string, input: { version: number | null; days: number | null; password: string | null }) =>
     request<{ id: string; token: string; expires_at: number | null }>('POST', `/items/${enc(item)}/shares`, { json: input }),
   revokeShare: (id: string) => request<void>('DELETE', `/shares/${enc(id)}`),
+  // The key goes in a header, not the address, so it stays out of logs and history.
   publicShare: (token: string, access?: string) =>
-    request<SharedItem>('GET', `/public/shares/${enc(token)}${access ? `?access=${enc(access)}` : ''}`),
+    request<SharedItem>('GET', `/public/shares/${enc(token)}`, { headers: access ? { 'X-Share-Access': access } : undefined }),
   unlockShare: (token: string, password: string) => request<{ access: string; expires_at: number }>('POST', `/public/shares/${enc(token)}/unlock`, { json: { password } }),
   comments: (item: string) => request<Comment[]>('GET', `/items/${enc(item)}/comments`),
   addComment: (item: string, body: string) => request<Comment>('POST', `/items/${enc(item)}/comments`, { json: { body } }),
