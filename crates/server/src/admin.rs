@@ -406,7 +406,7 @@ pub async fn status(
     caller: Caller,
 ) -> Result<Json<serde_json::Value>> {
     require_admin(&caller)?;
-    let reserved: i64 = sqlx::query_scalar("SELECT COALESCE(sum(size),0) FROM uploads")
+    let reserved: i64 = sqlx::query_scalar(super::transfers::RESERVED)
         .fetch_one(&s.db)
         .await?;
     let transfers: i64 = sqlx::query_scalar("SELECT count(*) FROM uploads WHERE complete=0")

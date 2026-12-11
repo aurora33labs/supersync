@@ -701,7 +701,7 @@ async fn metrics(
     let users = count("SELECT count(*) FROM users").await?;
     let projects = count("SELECT count(*) FROM projects").await?;
     let items = count("SELECT count(*) FROM items WHERE trashed=0").await?;
-    let used = count("SELECT COALESCE(sum(size),0) FROM uploads").await?;
+    let used = count(transfers::RESERVED).await?;
     let pending = count("SELECT count(*) FROM uploads WHERE complete=0").await?;
     let free = fs2::available_space(&s.config.data_dir)?;
     let mut out = String::new();

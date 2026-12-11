@@ -434,6 +434,72 @@ async fn cancelled_uploads_free_their_space_and_pending_bytes_are_capped() {
 }
 
 #[tokio::test]
+async fn the_storage_budget_counts_every_reserved_byte() {
+    let s = server_with(|c| {
+        c.storage_budget = 1000;
+        c.disk_reserve = 0;
+    })
+    .await;
+    let root = s.login("root").await;
+    let olga = s.account("olga").await;
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Budget"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let start = |size: u64| {
+        let (s, olga, p) = (&s, &olga, &p);
+        async move {
+            s.call(
+                "POST",
+                &format!("/projects/{p}/uploads"),
+                olga,
+                json!({"name":"big.bin","size":size,"sha256":"","media_type":"application/octet-stream"}),
+            )
+            .await
+        }
+    };
+    // The running total always matches the uploads table.
+    let check = || async {
+        let (total, sum): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT bytes FROM storage_used),(SELECT COALESCE(sum(size),0) FROM uploads)",
+        )
+        .fetch_one(&s.state.db)
+        .await
+        .unwrap();
+        assert_eq!(total, sum);
+        total
+    };
+    let finished = upload(&s, &olga, &p, b"twelve bytes").await;
+    let (status, body) = start(900).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pending = body["id"].as_str().unwrap().to_string();
+    assert_eq!(check().await, 912);
+    let (status, body) = start(100).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(body["code"], "storage_full");
+    // Cancelling frees the space at once.
+    s.ok("DELETE", &format!("/uploads/{pending}"), &olga, Value::Null)
+        .await;
+    assert_eq!(check().await, 12);
+    let (status, body) = start(100).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE uploads SET size=size+8 WHERE id=?")
+        .bind(&finished)
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    assert_eq!(check().await, 120);
+    let status = s.ok("GET", "/admin/status", &root, Value::Null).await;
+    assert_eq!(status["reserved_bytes"], 120);
+    // Deleting the project releases everything it held.
+    s.ok("DELETE", &format!("/projects/{p}"), &olga, Value::Null)
+        .await;
+    assert_eq!(check().await, 0);
+}
+
+#[tokio::test]
 async fn project_and_account_lifecycle() {
     let s = server().await;
     let root = s.login("root").await;
