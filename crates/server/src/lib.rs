@@ -204,21 +204,22 @@ pub fn text(value: &str, max: usize, field: &str) -> Result<()> {
     Ok(())
 }
 
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
+/// Opens the data directory for the server: creates it if needed and brings the schema up to
+/// date, keeping a copy of the database from before any pending migration.
 pub async fn open(config: Config) -> anyhow::Result<State> {
     tokio::fs::create_dir_all(config.data_dir.join("blobs")).await?;
     tokio::fs::create_dir_all(config.data_dir.join("uploads")).await?;
     tokio::fs::create_dir_all(config.data_dir.join("thumbs")).await?;
-    let options = SqliteConnectOptions::new()
-        .filename(config.data_dir.join("supersync.sqlite"))
-        .create_if_missing(true)
-        .foreign_keys(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(10));
-    let db = SqlitePoolOptions::new()
-        .max_connections(5)
-        .connect_with(options)
-        .await?;
-    sqlx::migrate!("./migrations").run(&db).await?;
+    let db = connect(&config, true).await?;
+    let pending = pending_migrations(&db).await?;
+    if let Some(applied) = pending.applied
+        && !pending.missing.is_empty()
+    {
+        backup_before_migrating(&db, &config.data_dir, applied).await?;
+    }
+    MIGRATOR.run(&db).await?;
     let filled = workflow::backfill(&db, &config.default_locale)
         .await
         .map_err(|e| anyhow::anyhow!("workflow backfill: {}", e.2))?;
@@ -228,7 +229,127 @@ pub async fn open(config: Config) -> anyhow::Result<State> {
             "gave projects without a workflow the default one"
         );
     }
-    Ok(Arc::new(App {
+    Ok(state(db, config))
+}
+/// Opens an existing data directory for maintenance commands (snapshot, invite, reset, gc)
+/// without touching the schema. A backup sidecar may run another image than the server, so a
+/// schema that does not match this binary is an error instead of a migration.
+pub async fn open_existing(config: Config) -> anyhow::Result<State> {
+    let file = config.data_dir.join("supersync.sqlite");
+    if !tokio::fs::try_exists(&file).await? {
+        anyhow::bail!(
+            "No database at {}; start the server once to create it",
+            file.display()
+        );
+    }
+    let db = connect(&config, false).await?;
+    let pending = pending_migrations(&db).await?;
+    if !pending.missing.is_empty() || !pending.unknown.is_empty() {
+        anyhow::bail!(
+            "The database schema (migration {}) does not match this supersync-server {} (migration {}); run the same version as the server",
+            pending.applied.unwrap_or(0),
+            env!("CARGO_PKG_VERSION"),
+            MIGRATOR.iter().map(|m| m.version).max().unwrap_or(0)
+        );
+    }
+    Ok(state(db, config))
+}
+async fn connect(config: &Config, create: bool) -> anyhow::Result<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(config.data_dir.join("supersync.sqlite"))
+        .create_if_missing(create)
+        .foreign_keys(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(10));
+    Ok(SqlitePoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await?)
+}
+struct Pending {
+    /// Latest applied migration; `None` for a new database.
+    applied: Option<i64>,
+    /// In this binary but not applied yet.
+    missing: Vec<i64>,
+    /// Applied by a newer binary.
+    unknown: Vec<i64>,
+}
+async fn pending_migrations(db: &SqlitePool) -> anyhow::Result<Pending> {
+    let table: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
+    )
+    .fetch_one(db)
+    .await?;
+    let applied: Vec<i64> = if table {
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success=1")
+            .fetch_all(db)
+            .await?
+    } else {
+        vec![]
+    };
+    let known: Vec<i64> = MIGRATOR
+        .iter()
+        .filter(|m| !m.migration_type.is_down_migration())
+        .map(|m| m.version)
+        .collect();
+    Ok(Pending {
+        applied: table.then(|| applied.iter().copied().max().unwrap_or(0)),
+        missing: known
+            .iter()
+            .filter(|v| !applied.contains(v))
+            .copied()
+            .collect(),
+        unknown: applied
+            .iter()
+            .filter(|v| !known.contains(v))
+            .copied()
+            .collect(),
+    })
+}
+/// Copies of the database taken before migrations; older ones are removed.
+const PRE_MIGRATE_KEEP: usize = 3;
+/// `VACUUM INTO pre-migrate-<version>.sqlite`, so a bad migration can be undone without the
+/// off-site backup. Starting without that copy is refused: migrations are not reversible.
+async fn backup_before_migrating(
+    db: &SqlitePool,
+    data: &std::path::Path,
+    version: i64,
+) -> anyhow::Result<()> {
+    let target = data.join(format!("pre-migrate-{version}.sqlite"));
+    // A copy left by an earlier failed start is older than the database now.
+    if tokio::fs::try_exists(&target).await? {
+        tokio::fs::remove_file(&target).await?;
+    }
+    let path = target
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("The data directory path is not UTF-8"))?;
+    sqlx::query("VACUUM INTO ?")
+        .bind(path)
+        .execute(db)
+        .await
+        .map_err(|e| anyhow::anyhow!("could not copy the database before migrating: {e}"))?;
+    tracing::info!(path, "copied the database before migrating");
+    let mut copies = vec![];
+    let mut dir = tokio::fs::read_dir(data).await?;
+    while let Some(entry) = dir.next_entry().await? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(v) = name
+            .strip_prefix("pre-migrate-")
+            .and_then(|n| n.strip_suffix(".sqlite"))
+            .and_then(|n| n.parse::<i64>().ok())
+        {
+            copies.push((v, entry.path()));
+        }
+    }
+    copies.sort();
+    let excess = copies.len().saturating_sub(PRE_MIGRATE_KEEP);
+    for (_, old) in copies.into_iter().take(excess) {
+        tokio::fs::remove_file(&old).await?;
+    }
+    Ok(())
+}
+fn state(db: SqlitePool, config: Config) -> State {
+    Arc::new(App {
         db,
         config,
         writes: Mutex::new(()),
@@ -242,7 +363,7 @@ pub async fn open(config: Config) -> anyhow::Result<State> {
         oidc_discovery: Default::default(),
         maintenance_at: Default::default(),
         smtp_probe: Default::default(),
-    }))
+    })
 }
 pub fn router(state: State) -> Router {
     let web_dir = state.config.web_dir.clone();

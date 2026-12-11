@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use std::{io::Read, path::PathBuf};
-use supersync_server::{Config, admin, open, router};
+use supersync_server::{Config, admin, open, open_existing, router};
 #[derive(Parser)]
 #[command(
     name = "supersync-server",
@@ -270,7 +270,12 @@ async fn main() -> anyhow::Result<()> {
                 .is_ok_and(|a| a.ip().is_loopback()),
         };
     }
-    let s = open(cfg).await?;
+    // Only the server and the first administrator may create or migrate the database; the
+    // maintenance commands work on the schema as it is.
+    let s = match args.command {
+        Command::Serve { .. } | Command::CreateAdmin { .. } => open(cfg).await?,
+        _ => open_existing(cfg).await?,
+    };
     match args.command {
         Command::Serve { .. } => {
             let bind = bind.expect("serve has an address");

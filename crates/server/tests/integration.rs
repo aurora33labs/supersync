@@ -550,3 +550,92 @@ async fn snapshot_links_blobs_and_survives_a_missing_file() {
     );
 }
 
+#[tokio::test]
+async fn migrations_keep_a_copy_and_maintenance_never_migrates() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let state = supersync_server::open(Config::new(data.clone()))
+        .await
+        .unwrap();
+    // Undo the cleanup migration so it is pending again.
+    for sql in [
+        "ALTER TABLE items DROP COLUMN trashed_at",
+        "DROP TABLE cleanup_dismissed",
+        "ALTER TABLE projects DROP COLUMN cleanup_notified_at",
+        "DELETE FROM _sqlx_migrations WHERE version=13",
+    ] {
+        sqlx::query(sql).execute(&state.db).await.unwrap();
+    }
+    state.db.close().await;
+    drop(state);
+    let error = supersync_server::open_existing(Config::new(data.clone()))
+        .await
+        .err()
+        .expect("a schema behind the binary is refused")
+        .to_string();
+    assert!(error.contains("does not match"), "{error}");
+    {
+        let db = sqlx::SqlitePool::connect(&format!(
+            "sqlite://{}",
+            data.join("supersync.sqlite").display()
+        ))
+        .await
+        .unwrap();
+        let applied: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version=13")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(applied, 0, "maintenance commands leave the schema alone");
+        db.close().await;
+    }
+    for old in 1..=3 {
+        std::fs::write(data.join(format!("pre-migrate-{old}.sqlite")), b"old").unwrap();
+    }
+    let state = supersync_server::open(Config::new(data.clone()))
+        .await
+        .unwrap();
+    let copy = data.join("pre-migrate-12.sqlite");
+    let before = sqlx::SqlitePool::connect(&format!("sqlite://{}", copy.display()))
+        .await
+        .unwrap();
+    let latest: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&before)
+        .await
+        .unwrap();
+    assert_eq!(latest, 12, "the copy is the database from before migrating");
+    before.close().await;
+    let mut kept: Vec<String> = std::fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("pre-migrate-"))
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            "pre-migrate-12.sqlite",
+            "pre-migrate-2.sqlite",
+            "pre-migrate-3.sqlite"
+        ]
+    );
+    // Up to date again: maintenance opens it, and a schema from a newer binary is refused.
+    supersync_server::open_existing(Config::new(data.clone()))
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES (99999,'future',1,x'00',0)")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    assert!(
+        supersync_server::open_existing(Config::new(data.clone()))
+            .await
+            .is_err()
+    );
+    assert!(
+        supersync_server::open_existing(Config::new(dir.path().join("empty")))
+            .await
+            .is_err(),
+        "no database is not created by a maintenance command"
+    );
+}
