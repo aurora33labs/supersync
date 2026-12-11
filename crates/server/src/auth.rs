@@ -1,6 +1,6 @@
 use super::guard::{self, ClientIp};
 use super::*;
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{
     extract::{FromRequestParts, Path, Query, State as ExtractState},
     http::{HeaderMap, Method, header, request::Parts},
@@ -311,10 +311,9 @@ pub fn password_hash(password: &str) -> anyhow::Result<String> {
     if !(12..=1024).contains(&password.len()) {
         anyhow::bail!("The password must be between 12 and 1024 bytes");
     }
-    let salt = SaltString::encode_b64(uuid::Uuid::new_v4().as_bytes())
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    // A random 16-byte salt from the OS.
     Ok(Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map_err(|e| anyhow::anyhow!(e.to_string()))?
         .to_string())
 }
