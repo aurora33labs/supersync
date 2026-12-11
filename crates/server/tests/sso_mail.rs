@@ -243,7 +243,7 @@ async fn single_sign_on_is_bound_to_the_browser_that_started_it() {
 }
 
 fn totp(secret_b32: &str, offset: i64) -> String {
-    use hmac::Mac;
+    use hmac::{KeyInit, Mac};
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_b32.as_bytes())
         .unwrap();

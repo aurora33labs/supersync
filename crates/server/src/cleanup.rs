@@ -152,7 +152,7 @@ fn cutoffs(t: Thresholds) -> [i64; 4] {
 pub async fn suggestions(s: &State, project: &str) -> Result<Suggestions> {
     let [now, stale, idle, purge] = cutoffs(thresholds(s).await?);
     // The page of each group is chosen first; sizes and details only for the rows listed.
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH {candidates},
          page AS (SELECT id,grp,since,key FROM best WHERE n=1 ORDER BY grp,key LIMIT ?6)
          SELECT i.id,i.kind,r.title,p.grp,p.since,{size} AS bytes,
@@ -167,7 +167,7 @@ pub async fn suggestions(s: &State, project: &str) -> Result<Suggestions> {
          ORDER BY p.grp,p.key",
         candidates = trash_candidates(),
         size = size("i"),
-    ))
+    )))
     .bind(project)
     .bind(now)
     .bind(stale)
@@ -196,13 +196,13 @@ pub async fn suggestions(s: &State, project: &str) -> Result<Suggestions> {
             item(r, reason)
         })
         .collect();
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH page AS (SELECT i.id,i.trashed_at {PURGE_CANDIDATES} ORDER BY i.trashed_at LIMIT ?6)
          SELECT i.id,i.kind,r.title,{size} AS bytes,i.trashed_at AS since,NULL AS detail
          FROM page p JOIN items i ON i.id=p.id JOIN revisions r ON r.item_id=i.id AND r.version=i.head
          ORDER BY i.trashed_at",
         size = size("i"),
-    ))
+    )))
     .bind(project)
     .bind(now)
     .bind(stale)
@@ -239,7 +239,7 @@ pub async fn suggestions(s: &State, project: &str) -> Result<Suggestions> {
 /// Counts and bytes of a project's suggestions, as aggregates (nothing is listed).
 pub async fn totals(s: &State, project: &str) -> Result<Totals> {
     let [now, stale, idle, purge] = cutoffs(thresholds(s).await?);
-    let r = sqlx::query(&format!(
+    let r = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH {candidates}
          SELECT (SELECT count(*) FROM best WHERE n=1) AS to_trash,
            (SELECT coalesce(sum({size}),0) FROM best b JOIN items i ON i.id=b.id WHERE b.n=1) AS trash_bytes,
@@ -247,7 +247,7 @@ pub async fn totals(s: &State, project: &str) -> Result<Totals> {
            (SELECT coalesce(sum({size}),0) {PURGE_CANDIDATES}) AS purge_bytes",
         candidates = trash_candidates(),
         size = size("i"),
-    ))
+    )))
     .bind(project)
     .bind(now)
     .bind(stale)

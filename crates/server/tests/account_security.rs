@@ -192,7 +192,7 @@ async fn two_step_setup_needs_the_password() {
 }
 
 fn totp(secret_b32: &str, offset: i64) -> String {
-    use hmac::Mac;
+    use hmac::{KeyInit, Mac};
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_b32.as_bytes())
         .unwrap();

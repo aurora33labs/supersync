@@ -6,7 +6,7 @@ use super::*;
 use axum::extract::State as ExtractState;
 use axum::http::HeaderMap;
 use data_encoding::BASE32_NOPAD;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sqlx::Row;
 
 const STEP: i64 = 30;

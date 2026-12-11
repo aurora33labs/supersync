@@ -73,9 +73,9 @@ pub async fn list(
     if !caller.admin {
         return Err(Error::forbidden());
     }
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{SELECT} WHERE a.seq<? AND (? IS NULL OR a.actor_id=? OR a.target=?) AND (? IS NULL OR a.action=?) ORDER BY a.seq DESC LIMIT 101"
-    ))
+    )))
     .bind(q.cursor.unwrap_or(i64::MAX))
     .bind(&q.user)
     .bind(&q.user)
@@ -96,9 +96,9 @@ pub async fn mine(
     caller: Caller,
 ) -> Result<Json<Vec<serde_json::Value>>> {
     caller.human()?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{SELECT} WHERE a.actor_id=? OR a.target=? ORDER BY a.seq DESC LIMIT 50"
-    ))
+    )))
     .bind(&caller.user)
     .bind(&caller.user)
     .fetch_all(&s.db)
