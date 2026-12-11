@@ -240,6 +240,9 @@ await shot('13-settings-security');
 await audit(p, 'settings');
 // Two-step sign-in: the setup shows a QR code and a key to type by hand.
 await p.getByRole('button', { name: 'Set up' }).click();
+// Setting it up asks for the password first.
+await p.getByRole('dialog').getByLabel('Password', { exact: true }).fill('a-long-test-password');
+await p.getByRole('dialog').getByRole('button', { name: 'Continue' }).click();
 await p.locator('img.totp-qr').waitFor();
 await shot('13b-two-step-setup');
 await audit(p, 'two-step setup');
