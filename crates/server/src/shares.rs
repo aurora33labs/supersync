@@ -349,7 +349,7 @@ async fn shared_file(
     file: &str,
     headers: &HeaderMap,
     query: &AccessQuery,
-) -> Result<(PathBuf, String, u64, String, String)> {
+) -> Result<(PathBuf, String, u64, String, String, bool)> {
     let share = resolve(s, token).await?;
     check_access(s, &share, headers, query).await?;
     let version = shown_version(s, &share).await?;
@@ -370,6 +370,7 @@ async fn shared_file(
         r.get::<i64, _>("size") as u64,
         r.get("sha256"),
         r.get("media_type"),
+        share.password.is_none(),
     ))
 }
 /// `GET /api/v1/public/shares/{token}/files/{file}`
@@ -379,7 +380,7 @@ pub async fn file(
     Query(query): Query<AccessQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let (path, name, size, sha, media_type) =
+    let (path, name, size, sha, media_type, open) =
         shared_file(&s, &token, &file, &headers, &query).await?;
     super::transfers::serve(
         path,
@@ -388,6 +389,7 @@ pub async fn file(
         &sha,
         &media_type,
         query.inline == Some(1),
+        open,
         &headers,
     )
     .await
@@ -399,6 +401,6 @@ pub async fn thumbnail(
     Query(query): Query<AccessQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let (path, _, _, sha, _) = shared_file(&s, &token, &file, &headers, &query).await?;
+    let (path, _, _, sha, _, _) = shared_file(&s, &token, &file, &headers, &query).await?;
     super::transfers::serve_thumbnail(&s, path, &sha, &headers).await
 }

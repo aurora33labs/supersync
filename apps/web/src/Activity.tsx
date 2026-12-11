@@ -1,5 +1,5 @@
 import { ActivityIcon, ArchiveRestore, Bot, CircleDot, Crown, DoorOpen, FilePlus2, FileText, History, Pencil, PenLine, Trash2, UserMinus, UserPlus, Users, Workflow, type LucideIcon } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
 import { dayLabel, fullDate, when } from './format';
 import { has, t } from './i18n';
@@ -32,21 +32,27 @@ export function Activity({ project }: { project: Project }) {
   const [error, setError] = useState<unknown>(null);
   const [filter, setFilter] = useState<Filter>('all');
 
+  // Switching projects (or retrying) can leave an older answer in flight; only the latest one counts.
+  const request = useRef(0);
   const load = useCallback(() => {
+    const current = ++request.current;
     setEvents(null);
     setError(null);
     // Best effort: name publications instead of a generic link, older ones looked up one by one.
     Promise.all([api.events(project.id), api.items(project.id, { limit: 100 }).catch(() => null)]).then(
       ([list, page]) => {
+        if (current !== request.current) return;
         setEvents(list);
         const known: Record<string, string> = Object.fromEntries((page?.items ?? []).map((i) => [i.id, i.title]));
         setTitles(known);
         const missing = [...new Set(list.map((e) => e.item_id).filter((id): id is string => !!id && !(id in known)))].slice(0, 40);
-        Promise.all(missing.map((id) => api.item(id).then((r) => [id, r.title] as const, () => null))).then((found) =>
-          setTitles((t) => ({ ...t, ...Object.fromEntries(found.filter((f) => f !== null)) })),
-        );
+        Promise.all(missing.map((id) => api.item(id).then((r) => [id, r.title] as const, () => null))).then((found) => {
+          if (current === request.current) setTitles((t) => ({ ...t, ...Object.fromEntries(found.filter((f) => f !== null)) }));
+        });
       },
-      setError,
+      (e) => {
+        if (current === request.current) setError(e);
+      },
     );
   }, [project.id]);
   useEffect(load, [load]);

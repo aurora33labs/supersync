@@ -14,23 +14,14 @@ const MAX_ITEMS: usize = 200;
 
 fn zip_response(entries: Vec<Entry>, name: &str) -> Response {
     let (body, length) = zipstream::stream(entries);
-    let filename: String = zipstream::clean_name(name)
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || " ._-()".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let filename = format!("{}.zip", zipstream::clean_name(name));
     Response::builder()
         .header(header::CONTENT_TYPE, "application/zip")
         .header(header::CONTENT_LENGTH, length)
         .header(header::CACHE_CONTROL, "private, no-store")
         .header(
             header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{filename}.zip\""),
+            super::transfers::content_disposition("attachment", &filename),
         )
         .body(body)
         .unwrap()

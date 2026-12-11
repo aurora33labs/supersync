@@ -231,7 +231,7 @@ async fn publish_file(
                 base_version: None,
                 origin: None,
             },
-            name,
+            &hex::encode(name),
         )
         .await
         .unwrap()
@@ -450,4 +450,108 @@ async fn public_link_pages_carry_preview_tags() {
         .await
         .unwrap();
     assert!(html.contains("<title>SuperSync</title>"));
+}
+
+#[tokio::test]
+async fn downloads_revalidate_name_files_in_utf8_and_thumbnails_are_lossy() {
+    let s = server().await;
+    let (client, token) = bearer_client(&s.url).await;
+    let project: supersync_core::Project = client
+        .call(
+            reqwest::Method::POST,
+            "/projects",
+            Some(&json!({"name":"P"})),
+        )
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let png = |alpha: bool| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let img = image::RgbaImage::from_fn(300, 200, |x, y| {
+            image::Rgba([(x % 256) as u8, (y % 256) as u8, ((x * y) % 256) as u8, {
+                if alpha && x < 150 { 0 } else { 255 }
+            }])
+        });
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    };
+    let photo = publish_file(
+        &client,
+        &project.id,
+        dir.path(),
+        "foto ñandú.png",
+        &png(false),
+    )
+    .await;
+    let cutout = publish_file(&client, &project.id, dir.path(), "recorte.png", &png(true)).await;
+    let http = reqwest::Client::new();
+    let file_of = |id: String| {
+        let client = &client;
+        async move {
+            let r: supersync_core::Revision = client
+                .call(reqwest::Method::GET, &format!("/items/{id}"), None)
+                .await
+                .unwrap();
+            r.attachments[0].id.clone()
+        }
+    };
+    let file = file_of(photo.id.clone()).await;
+    let url = format!(
+        "{}/api/v1/items/{}/revisions/1/files/{file}",
+        s.url, photo.id
+    );
+    let r = http.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        r.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"foto _and_.png\"; filename*=UTF-8''foto%20%C3%B1and%C3%BA.png"
+    );
+    assert_eq!(r.headers()[header::CACHE_CONTROL], "private, max-age=3600");
+    let etag = r.headers()[header::ETAG].to_str().unwrap().to_string();
+    // A matching ETag answers 304 without a body; a stale one gets the file.
+    let r = http
+        .get(&url)
+        .bearer_auth(&token)
+        .header(header::IF_NONE_MATCH, &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+    assert!(r.bytes().await.unwrap().is_empty());
+    let r = http
+        .get(&url)
+        .bearer_auth(&token)
+        .header(header::IF_NONE_MATCH, "\"other\"")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    // Revalidation still needs access.
+    let r = http
+        .get(&url)
+        .header(header::IF_NONE_MATCH, &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // Photos get a small JPEG; images with transparency keep a lossless WebP.
+    for (item, content_type) in [(&photo.id, "image/jpeg"), (&cutout.id, "image/webp")] {
+        let file = file_of(item.clone()).await;
+        let r = http
+            .get(format!(
+                "{}/api/v1/items/{item}/revisions/1/files/{file}/thumbnail",
+                s.url
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], content_type);
+        let thumb = image::load_from_memory(&r.bytes().await.unwrap()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (256, 171));
+    }
 }

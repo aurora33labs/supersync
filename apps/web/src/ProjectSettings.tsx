@@ -9,8 +9,7 @@ import { pinned, toast, togglePin } from './store';
 import type { Member, Project } from './types';
 import { Button, ConfirmDialog, Field, LinkButton, PageHeader } from './ui';
 import { PROJECT_COLORS, PROJECT_ICONS, ProjectAvatar, ProjectBanner, ProjectIcon } from './ui/projectIcons';
-import { StorageCard, WebhooksCard } from './Webhooks';
-import { WorkflowCard } from './Workflow';
+import { Later, StorageCard, WebhooksCard, WorkflowCard } from './lazy';
 
 export function ProjectSettings({ project }: { project: Project }) {
   const { reloadProjects, me } = useApp();
@@ -68,7 +67,7 @@ export function ProjectSettings({ project }: { project: Project }) {
       </form>
 
       {owner && <AppearanceCard project={project} />}
-      {owner && <WorkflowCard project={project} />}
+      <Later>{owner && <WorkflowCard project={project} />}</Later>
 
       <section className="card">
         <div className="list">
@@ -108,8 +107,10 @@ export function ProjectSettings({ project }: { project: Project }) {
           )}
         </div>
       </section>
-      <StorageCard project={project} />
-      {owner && <WebhooksCard project={project} />}
+      <Later>
+        <StorageCard project={project} />
+        {owner && <WebhooksCard project={project} />}
+      </Later>
       {me.scope === 'session' && (owner ? <OwnerZone project={project} /> : <LeaveZone project={project} />)}
     </div>
   );

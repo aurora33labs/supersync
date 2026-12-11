@@ -20,7 +20,6 @@ import {
 import { Component, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, setUnauthorizedHandler } from './api';
 import { Activity } from './Activity';
-import { Admin } from './Admin';
 import { Catalog } from './Catalog';
 import { Cleanup } from './Cleanup';
 import { Composer } from './Composer';
@@ -31,12 +30,10 @@ import { Invite, Reset } from './Invite';
 import { Login, SessionExpired, Setup, VerifyEmail } from './Login';
 import { Members } from './Members';
 import { NotificationsButton } from './Notifications';
-import { CommandPalette, ShortcutsDialog } from './Palette';
 import { ProjectSettings } from './ProjectSettings';
 import { Link, cancelNavigation, confirmNavigation, match, navigate, paths, pendingNavigation, useLocation, type Route } from './router';
-import { Settings } from './Settings';
 import { SharePage } from './Share';
-import { OAuthConsent } from './OAuth';
+import { Admin, CommandPalette, Later, OAuthConsent, Settings, ShortcutsDialog } from './lazy';
 import { pinned, prefs, toast } from './store';
 import { TemplatePicker, type TemplateKey } from './Workflow';
 import { setTheme, themePreference, type ThemePreference } from './theme';
@@ -122,7 +119,12 @@ function Root() {
   if (route.name === 'invite') return <Invite me={me} instance={instance} onSession={refresh} />;
   if (route.name === 'reset') return <Reset instance={instance} onDone={refresh} />;
   if (me === null) return <Login instance={instance} onLogin={() => (setExpired(false), refresh())} />;
-  if (route.name === 'oauth') return <OAuthConsent me={me} instance={instance} />;
+  if (route.name === 'oauth')
+    return (
+      <Later fallback={<CenterSpinner />}>
+        <OAuthConsent me={me} instance={instance} />
+      </Later>
+    );
   return (
     <>
       <Shell me={me} instance={instance} setInstance={setInstance} reloadMe={refresh} onLogout={signOut} />
@@ -168,7 +170,6 @@ function Shell({ me, instance, setInstance, reloadMe, onLogout }: { me: Me; inst
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function toggleCollapsed() {
@@ -283,13 +284,17 @@ function Shell({ me, instance, setInstance, reloadMe, onLogout }: { me: Me; inst
           </header>
           <main className="content" id="main">
             <Boundary key={path}>
-              <Page route={route} project={project} projects={projects} projectId={projectId} />
+              <Later fallback={<CenterSpinner />}>
+                <Page route={route} project={project} projects={projects} projectId={projectId} />
+              </Later>
             </Boundary>
           </main>
         </div>
         {creating && <NewProject onClose={() => setCreating(false)} />}
-        {palette && <CommandPalette onClose={() => setPalette(false)} />}
-        {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
+        <Later>
+          {palette && <CommandPalette onClose={() => setPalette(false)} />}
+          {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
+        </Later>
         <NavigationPrompt />
       </div>
     </AppContext.Provider>

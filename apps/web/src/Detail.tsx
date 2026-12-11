@@ -7,7 +7,7 @@ import { FileIcon } from './FileIcon';
 import { hasThumbnail } from './files';
 import { bytes, fullDate, kindLabel, when } from './format';
 import { errorText, t, tn } from './i18n';
-import { Diff } from './Diff';
+import { Diff, Later } from './lazy';
 import { Markdown } from './Markdown';
 import { ShareDialog } from './Share';
 import { Preview } from './preview/Preview';
@@ -242,7 +242,11 @@ export function Detail({ project, itemId }: { project: Project; itemId: string }
               </span>
             </Callout>
           )}
-          {base && <Diff before={base.version < rev.version ? base : rev} after={base.version < rev.version ? rev : base} onClose={() => setQuery({ compare: null })} />}
+          {base && (
+            <Later>
+              <Diff before={base.version < rev.version ? base : rev} after={base.version < rev.version ? rev : base} onClose={() => setQuery({ compare: null })} />
+            </Later>
+          )}
 
           {files.length > 0 && (
             <>
