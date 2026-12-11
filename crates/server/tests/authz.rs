@@ -1164,3 +1164,53 @@ async fn cleanup_only_suggests() {
     assert_eq!(found["to_trash"].as_array().unwrap().len(), 0, "{found}");
     assert_eq!(found["to_purge"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn long_cleanup_lists_are_capped_but_counted() {
+    let s = server().await;
+    let root = s.login("root").await;
+    let olga = s.account("olga").await;
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Hoard"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for n in 0..205 {
+        s.ok(
+            "POST",
+            &format!("/projects/{p}/items"),
+            &olga,
+            note(&format!("Idea {n}")),
+        )
+        .await;
+    }
+    let trashed = s
+        .ok("POST", &format!("/projects/{p}/items"), &olga, note("Gone"))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.ok("DELETE", &format!("/items/{trashed}"), &olga, Value::Null)
+        .await;
+    // Every idea was discarded long ago; the trashed one has waited long enough too.
+    let db = &s.state.db;
+    for sql in [
+        "UPDATE items SET status_id=(SELECT id FROM statuses WHERE project_id=?1 AND category='closed' LIMIT 1),status_at='2020-01-01T00:00:00+00:00' WHERE project_id=?1 AND trashed=0",
+        "UPDATE revisions SET created_at='2020-01-01T00:00:00+00:00' WHERE item_id IN (SELECT id FROM items WHERE project_id=?1)",
+        "UPDATE items SET trashed_at=1577836800 WHERE project_id=?1 AND trashed=1",
+    ] {
+        sqlx::query(sql).bind(&p).execute(db).await.unwrap();
+    }
+    let found = s
+        .ok("GET", &format!("/projects/{p}/cleanup"), &olga, Value::Null)
+        .await;
+    assert_eq!(found["to_trash"].as_array().unwrap().len(), 200);
+    assert_eq!(found["to_trash_count"], 205);
+    assert_eq!(found["to_trash"][0]["reason"], "discarded");
+    assert_eq!(found["to_purge"][0]["item_id"], trashed.as_str());
+    assert_eq!(found["to_purge_count"], 1);
+    let overview = s.ok("GET", "/admin/cleanup", &root, Value::Null).await;
+    assert_eq!(overview[0]["to_trash"], 205, "{overview}");
+    assert_eq!(overview[0]["to_purge"], 1);
+}
