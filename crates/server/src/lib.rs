@@ -215,6 +215,8 @@ pub async fn open(config: Config) -> anyhow::Result<State> {
         .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
+        // Safe with WAL: a power cut may lose the last commits, never corrupt the database.
+        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(10));
     let db = SqlitePoolOptions::new()
         .max_connections(5)
