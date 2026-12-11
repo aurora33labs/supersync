@@ -286,3 +286,57 @@ async fn people_edit_their_display_name() {
         .status();
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn token_use_is_written_once_a_minute_or_on_a_new_address() {
+    let s = server(|c| c.trust_proxy = true).await;
+    supersync_server::admin::create_admin(&s.state, "alice", "a-long-test-password")
+        .await
+        .unwrap();
+    let (_, body) = s
+        .post(
+            "/auth/login",
+            json!({"username":"alice","password":"a-long-test-password"}),
+            &[],
+        )
+        .await;
+    let token = body["token"].as_str().unwrap().to_string();
+    let me = |ip: &'static str| {
+        let (s, token) = (&s, &token);
+        async move {
+            s.http
+                .get(format!("{}/api/v1/me", s.url))
+                .bearer_auth(token)
+                .header("x-forwarded-for", ip)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    let used = || async {
+        sqlx::query_as::<_, (Option<i64>, Option<String>)>(
+            "SELECT last_used_at,last_ip FROM tokens WHERE hash=?",
+        )
+        .bind(supersync_server::hash(&token))
+        .fetch_one(&s.state.db)
+        .await
+        .unwrap()
+    };
+    assert_eq!(me("198.51.100.7").await, StatusCode::OK);
+    let (at, ip) = used().await;
+    assert!(at.is_some());
+    assert_eq!(ip.as_deref(), Some("198.51.100.7"));
+    // Within the minute, the same address writes nothing; a new one is recorded at once.
+    sqlx::query("UPDATE tokens SET last_used_at=1 WHERE hash=?")
+        .bind(supersync_server::hash(&token))
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    assert_eq!(me("198.51.100.7").await, StatusCode::OK);
+    assert_eq!(used().await.0, Some(1));
+    assert_eq!(me("203.0.113.9").await, StatusCode::OK);
+    let (at, ip) = used().await;
+    assert!(at.unwrap() > 1);
+    assert_eq!(ip.as_deref(), Some("203.0.113.9"));
+}

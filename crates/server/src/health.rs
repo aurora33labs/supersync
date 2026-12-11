@@ -131,7 +131,7 @@ fn disk(s: &State) -> Check {
 
 async fn storage(s: &State) -> Check {
     let label = "Presupuesto de almacenamiento";
-    let used: Result<i64, _> = sqlx::query_scalar("SELECT COALESCE(sum(size),0) FROM uploads")
+    let used: Result<i64, _> = sqlx::query_scalar(super::transfers::RESERVED)
         .fetch_one(&s.db)
         .await;
     let Ok(used) = used else {

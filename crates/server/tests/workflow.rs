@@ -579,3 +579,60 @@ async fn agents_list_pending_and_mark_published() {
     assert_eq!(change["via"], "agent");
     let _ = b;
 }
+
+#[tokio::test]
+async fn status_counts_skip_the_trash_and_other_projects() {
+    let s = server().await;
+    let olga = s.account("olga").await;
+    let new = |name: &'static str| {
+        let (s, olga) = (&s, &olga);
+        async move {
+            s.ok("POST", "/projects", olga, json!({"name": name})).await["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let (p, q) = (new("Counted").await, new("Elsewhere").await);
+    let a = publish(&s, &olga, &p, "A").await;
+    publish(&s, &olga, &p, "B").await;
+    let gone = publish(&s, &olga, &p, "C").await;
+    publish(&s, &olga, &q, "D").await;
+    s.ok(
+        "PUT",
+        &format!("/items/{a}/status"),
+        &olga,
+        json!({"status":"In review"}),
+    )
+    .await;
+    s.ok("DELETE", &format!("/items/{gone}"), &olga, Value::Null)
+        .await;
+    let counts = |project: String| {
+        let (s, olga) = (&s, &olga);
+        async move {
+            s.ok(
+                "GET",
+                &format!("/projects/{project}/workflow"),
+                olga,
+                Value::Null,
+            )
+            .await["statuses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| {
+                    (
+                        x["name"].as_str().unwrap().to_string(),
+                        x["count"].as_i64().unwrap(),
+                    )
+                })
+                .filter(|(_, n)| *n > 0)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        counts(p).await,
+        vec![("Draft".to_string(), 1), ("In review".to_string(), 1)]
+    );
+    assert_eq!(counts(q).await, vec![("Draft".to_string(), 1)]);
+}

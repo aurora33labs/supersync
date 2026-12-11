@@ -86,6 +86,9 @@ pub(crate) async fn check_quota(s: &State, project: &str, size: u64) -> Result<(
     }
     Ok(())
 }
+/// Bytes reserved by every upload, finished or not: the sum of `uploads.size`, kept up to date
+/// by triggers (migration 0014) so reading it is one row.
+pub(crate) const RESERVED: &str = "SELECT bytes FROM storage_used";
 pub(crate) async fn reserve(s: &State, user: &str, project: &str, size: u64) -> Result<()> {
     check_quota(s, project, size).await?;
     let pending: i64 = sqlx::query_scalar(
@@ -102,9 +105,7 @@ pub(crate) async fn reserve(s: &State, user: &str, project: &str, size: u64) -> 
             "Finish or cancel your unfinished uploads first".into(),
         ));
     }
-    let used: i64 = sqlx::query_scalar("SELECT COALESCE(sum(size),0) FROM uploads")
-        .fetch_one(&s.db)
-        .await?;
+    let used: i64 = sqlx::query_scalar(RESERVED).fetch_one(&s.db).await?;
     if (used as u64).saturating_add(size) > s.config.storage_budget
         || fs2::available_space(&s.config.data_dir)? < size.saturating_add(s.config.disk_reserve)
     {

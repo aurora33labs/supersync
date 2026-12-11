@@ -207,8 +207,9 @@ pub(crate) fn fold(name: &str) -> String {
 }
 
 /// The project's statuses in order, with how many publications (not in the trash) are in each.
+/// Counting by project and status reads the `items_status` index instead of every item.
 pub(crate) async fn statuses(db: &sqlx::SqlitePool, project: &str) -> Result<Vec<Status>> {
-    let rows = sqlx::query("SELECT s.id,s.name,s.color,s.category,(SELECT count(*) FROM items i WHERE i.status_id=s.id AND i.trashed=0) AS count FROM statuses s WHERE s.project_id=? ORDER BY s.position")
+    let rows = sqlx::query("SELECT s.id,s.name,s.color,s.category,(SELECT count(*) FROM items i WHERE i.project_id=s.project_id AND i.status_id=s.id AND i.trashed=0) AS count FROM statuses s WHERE s.project_id=? ORDER BY s.position")
         .bind(project)
         .fetch_all(db)
         .await?;

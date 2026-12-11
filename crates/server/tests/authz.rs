@@ -434,6 +434,72 @@ async fn cancelled_uploads_free_their_space_and_pending_bytes_are_capped() {
 }
 
 #[tokio::test]
+async fn the_storage_budget_counts_every_reserved_byte() {
+    let s = server_with(|c| {
+        c.storage_budget = 1000;
+        c.disk_reserve = 0;
+    })
+    .await;
+    let root = s.login("root").await;
+    let olga = s.account("olga").await;
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Budget"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let start = |size: u64| {
+        let (s, olga, p) = (&s, &olga, &p);
+        async move {
+            s.call(
+                "POST",
+                &format!("/projects/{p}/uploads"),
+                olga,
+                json!({"name":"big.bin","size":size,"sha256":"","media_type":"application/octet-stream"}),
+            )
+            .await
+        }
+    };
+    // The running total always matches the uploads table.
+    let check = || async {
+        let (total, sum): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT bytes FROM storage_used),(SELECT COALESCE(sum(size),0) FROM uploads)",
+        )
+        .fetch_one(&s.state.db)
+        .await
+        .unwrap();
+        assert_eq!(total, sum);
+        total
+    };
+    let finished = upload(&s, &olga, &p, b"twelve bytes").await;
+    let (status, body) = start(900).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pending = body["id"].as_str().unwrap().to_string();
+    assert_eq!(check().await, 912);
+    let (status, body) = start(100).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(body["code"], "storage_full");
+    // Cancelling frees the space at once.
+    s.ok("DELETE", &format!("/uploads/{pending}"), &olga, Value::Null)
+        .await;
+    assert_eq!(check().await, 12);
+    let (status, body) = start(100).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE uploads SET size=size+8 WHERE id=?")
+        .bind(&finished)
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    assert_eq!(check().await, 120);
+    let status = s.ok("GET", "/admin/status", &root, Value::Null).await;
+    assert_eq!(status["reserved_bytes"], 120);
+    // Deleting the project releases everything it held.
+    s.ok("DELETE", &format!("/projects/{p}"), &olga, Value::Null)
+        .await;
+    assert_eq!(check().await, 0);
+}
+
+#[tokio::test]
 async fn project_and_account_lifecycle() {
     let s = server().await;
     let root = s.login("root").await;
@@ -783,6 +849,72 @@ async fn catalog_filters_by_tag_and_sorts_by_title() {
 }
 
 #[tokio::test]
+async fn catalog_pages_sorted_by_size_keep_sizes_and_covers() {
+    let s = server().await;
+    let olga = s.account("olga").await;
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Sizes"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (title, bytes) in [
+        ("Mid", Some(&b"three"[..3])),
+        ("Empty", None),
+        ("Big", Some(&b"fives"[..])),
+    ] {
+        let mut n = note(title);
+        if let Some(bytes) = bytes {
+            n["upload_ids"] = json!([upload(&s, &olga, &p, bytes).await]);
+        }
+        s.ok("POST", &format!("/projects/{p}/items"), &olga, n)
+            .await;
+    }
+    let page = |query: &'static str| {
+        let (s, olga, p) = (&s, &olga, &p);
+        async move {
+            s.ok(
+                "GET",
+                &format!("/projects/{p}/items?{query}"),
+                olga,
+                Value::Null,
+            )
+            .await
+        }
+    };
+    let rows = |page: &Value| -> Vec<(String, i64, i64)> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["title"].as_str().unwrap().to_string(),
+                    i["size"].as_i64().unwrap(),
+                    i["files"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let first = page("sort=size&limit=2").await;
+    assert_eq!(
+        rows(&first),
+        [("Big".to_string(), 5, 1), ("Mid".to_string(), 3, 1)]
+    );
+    assert_eq!(first["items"][0]["cover"]["name"], "data.bin");
+    assert_eq!(first["next_cursor"], 2);
+    let rest = page("sort=size&limit=2&cursor=2").await;
+    assert_eq!(rows(&rest), [("Empty".to_string(), 0, 0)]);
+    assert!(rest["items"][0]["cover"].is_null());
+    assert!(rest["next_cursor"].is_null());
+    let up = page("sort=size&dir=asc").await;
+    assert_eq!(
+        rows(&up).into_iter().map(|r| r.0).collect::<Vec<_>>(),
+        ["Empty", "Mid", "Big"]
+    );
+}
+
+#[tokio::test]
 async fn administrators_reach_every_project_from_the_web() {
     let s = server().await;
     let olga = s.account("olga").await;
@@ -1031,4 +1163,54 @@ async fn cleanup_only_suggests() {
         .await;
     assert_eq!(found["to_trash"].as_array().unwrap().len(), 0, "{found}");
     assert_eq!(found["to_purge"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn long_cleanup_lists_are_capped_but_counted() {
+    let s = server().await;
+    let root = s.login("root").await;
+    let olga = s.account("olga").await;
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Hoard"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for n in 0..205 {
+        s.ok(
+            "POST",
+            &format!("/projects/{p}/items"),
+            &olga,
+            note(&format!("Idea {n}")),
+        )
+        .await;
+    }
+    let trashed = s
+        .ok("POST", &format!("/projects/{p}/items"), &olga, note("Gone"))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.ok("DELETE", &format!("/items/{trashed}"), &olga, Value::Null)
+        .await;
+    // Every idea was discarded long ago; the trashed one has waited long enough too.
+    let db = &s.state.db;
+    for sql in [
+        "UPDATE items SET status_id=(SELECT id FROM statuses WHERE project_id=?1 AND category='closed' LIMIT 1),status_at='2020-01-01T00:00:00+00:00' WHERE project_id=?1 AND trashed=0",
+        "UPDATE revisions SET created_at='2020-01-01T00:00:00+00:00' WHERE item_id IN (SELECT id FROM items WHERE project_id=?1)",
+        "UPDATE items SET trashed_at=1577836800 WHERE project_id=?1 AND trashed=1",
+    ] {
+        sqlx::query(sql).bind(&p).execute(db).await.unwrap();
+    }
+    let found = s
+        .ok("GET", &format!("/projects/{p}/cleanup"), &olga, Value::Null)
+        .await;
+    assert_eq!(found["to_trash"].as_array().unwrap().len(), 200);
+    assert_eq!(found["to_trash_count"], 205);
+    assert_eq!(found["to_trash"][0]["reason"], "discarded");
+    assert_eq!(found["to_purge"][0]["item_id"], trashed.as_str());
+    assert_eq!(found["to_purge_count"], 1);
+    let overview = s.ok("GET", "/admin/cleanup", &root, Value::Null).await;
+    assert_eq!(overview[0]["to_trash"], 205, "{overview}");
+    assert_eq!(overview[0]["to_purge"], 1);
 }

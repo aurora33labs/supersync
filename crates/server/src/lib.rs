@@ -114,6 +114,8 @@ pub struct App {
     pub maintenance_at: std::sync::atomic::AtomicI64,
     /// Last SMTP probe for `/api/aurora/health`, reused for a minute.
     pub smtp_probe: std::sync::Mutex<Option<(std::time::Instant, health::Check)>>,
+    /// When and from where each token's use was last written, so most requests skip the write.
+    pub token_uses: std::sync::Mutex<HashMap<String, (std::time::Instant, String)>>,
 }
 pub type State = Arc<App>;
 
@@ -263,6 +265,8 @@ async fn connect(config: &Config, create: bool) -> anyhow::Result<SqlitePool> {
         .create_if_missing(create)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
+        // Safe with WAL: a power cut may lose the last commits, never corrupt the database.
+        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(10));
     Ok(SqlitePoolOptions::new()
         .max_connections(5)
@@ -367,6 +371,7 @@ fn state(db: SqlitePool, config: Config) -> State {
         oidc_discovery: Default::default(),
         maintenance_at: Default::default(),
         smtp_probe: Default::default(),
+        token_uses: Default::default(),
     })
 }
 pub fn router(state: State) -> Router {
@@ -833,7 +838,7 @@ async fn metrics(
     let users = count("SELECT count(*) FROM users").await?;
     let projects = count("SELECT count(*) FROM projects").await?;
     let items = count("SELECT count(*) FROM items WHERE trashed=0").await?;
-    let used = count("SELECT COALESCE(sum(size),0) FROM uploads").await?;
+    let used = count(transfers::RESERVED).await?;
     let pending = count("SELECT count(*) FROM uploads WHERE complete=0").await?;
     let free = fs2::available_space(&s.config.data_dir)?;
     let mut out = String::new();
