@@ -55,13 +55,7 @@ export function Activity({ project }: { project: Project }) {
       },
     );
   }, [project.id]);
-  useEffect(() => {
-    load();
-    // Unmounting ends whatever is still in flight.
-    return () => {
-      request.current++;
-    };
-  }, [load]);
+  useEffect(load, [load]);
 
   const groups = useMemo(() => {
     const shown = (events ?? []).filter((e) => filter === 'all' || (filter === 'members') === MEMBER_ACTIONS.includes(e.action));

@@ -170,7 +170,6 @@ function Shell({ me, instance, setInstance, reloadMe, onLogout }: { me: Me; inst
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function toggleCollapsed() {
