@@ -5,8 +5,13 @@
 //! The ID token comes straight from the provider's token endpoint over TLS, so, as OpenID Connect
 //! Core §3.1.3.7 allows, the TLS connection vouches for it; its issuer, audience, expiry and nonce
 //! are still checked.
+//!
+//! The browser that starts a sign-in gets a random value in a short-lived cookie that only the
+//! callback receives, and the stored state is keyed by it too, so a callback replayed in someone
+//! else's browser (to sign them into the attacker's account, or link the attacker's identity to
+//! theirs) finds nothing.
 use super::auth::{Caller, cookie, session};
-use super::guard::ClientIp;
+use super::guard::{self, ClientIp};
 use super::*;
 use axum::extract::{Path, Query, State as ExtractState};
 use axum::http::{HeaderMap, header};
@@ -28,6 +33,33 @@ pub struct OidcConfig {
 }
 
 const STATE_SECONDS: i64 = 600;
+const BROWSER_COOKIE: &str = "ss_oidc";
+const CALLBACK_PATH: &str = "/api/v1/auth/oidc/callback";
+
+/// Lax, not Strict: the provider sends the browser back with a cross-site navigation.
+fn browser_cookie(s: &State, value: &str, max_age: i64) -> String {
+    let secure = if s.config.secure_cookies {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!(
+        "{BROWSER_COOKIE}={value}; HttpOnly; SameSite=Lax; Path={CALLBACK_PATH}; Max-Age={max_age}{secure}"
+    )
+}
+fn browser_value(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|h| h.split(';'))
+        .find_map(|c| c.trim().strip_prefix(BROWSER_COOKIE)?.strip_prefix('='))
+        .filter(|v| !v.is_empty() && v.len() <= 128)
+}
+/// The stored key for a state: only the browser holding the cookie can produce it.
+fn state_key(state: &str, browser: &str) -> String {
+    hash(format!("{state}.{browser}"))
+}
 
 fn config(s: &State) -> Result<&OidcConfig> {
     s.config.oidc.as_ref().ok_or_else(|| {
@@ -81,7 +113,7 @@ async fn discovery(s: &State) -> Result<&serde_json::Value> {
 }
 fn redirect_uri(s: &State) -> Result<String> {
     Ok(format!(
-        "{}/api/v1/auth/oidc/callback",
+        "{}{CALLBACK_PATH}",
         s.config
             .public_url
             .as_deref()
@@ -95,18 +127,20 @@ fn to(location: &str) -> Response {
     )
         .into_response()
 }
-/// Where the provider's sign-in page is, with a fresh state, nonce and PKCE challenge.
-async fn authorize_url(s: &State, link_user: Option<&str>) -> Result<String> {
+/// Where the provider's sign-in page is, with a fresh state, nonce and PKCE challenge, and the
+/// cookie that ties the sign-in to this browser.
+async fn authorize_url(s: &State, link_user: Option<&str>) -> Result<(String, String)> {
     let cfg = config(s)?;
     let doc = discovery(s).await?;
     let state = secret();
+    let browser = secret();
     let nonce = secret();
     let verifier = format!("{}{}", secret(), secret());
     let challenge = BASE64URL_NOPAD.encode(&Sha256::digest(verifier.as_bytes()));
     sqlx::query(
         "INSERT INTO oidc_states(hash,verifier,nonce,link_user,expires_at) VALUES (?,?,?,?,?)",
     )
-    .bind(hash(&state))
+    .bind(state_key(&state, &browser))
     .bind(&verifier)
     .bind(&nonce)
     .bind(link_user)
@@ -124,21 +158,41 @@ async fn authorize_url(s: &State, link_user: Option<&str>) -> Result<String> {
         .append_pair("nonce", &nonce)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
-    Ok(url.into())
+    Ok((url.into(), browser_cookie(s, &browser, STATE_SECONDS)))
 }
-/// `GET /api/v1/auth/oidc/start`: sends the browser to the provider to sign in.
-pub async fn start(ExtractState(s): ExtractState<State>) -> Result<Response> {
-    Ok(to(&authorize_url(&s, None).await?))
+/// `GET /api/v1/auth/oidc/start`: sends the browser to the provider to sign in. Each call stores
+/// a state, so it counts against the address like other code endpoints.
+pub async fn start(ExtractState(s): ExtractState<State>, ip: ClientIp) -> Response {
+    let started = async {
+        guard::code_attempt(&s, &ip, "oidc")?;
+        authorize_url(&s, None).await
+    };
+    match started.await {
+        Ok((url, set)) => {
+            let mut response = to(&url);
+            if let Ok(set) = HeaderValue::from_str(&set) {
+                response.headers_mut().append(header::SET_COOKIE, set);
+            }
+            response
+        }
+        Err(Error(_, code, _)) => to(&format!("/?sso_error={code}")),
+    }
 }
-/// `POST /api/v1/me/identities`: where to go to link the provider to the signed-in account.
+/// `POST /api/v1/me/identities`: where to go to link the provider to the signed-in account. The
+/// web UI fetches it, so the browser keeps the cookie for the callback.
 pub async fn link(
     ExtractState(s): ExtractState<State>,
+    ip: ClientIp,
     caller: Caller,
-) -> Result<Json<serde_json::Value>> {
+) -> Result<Response> {
     caller.human()?;
-    Ok(Json(
-        serde_json::json!({"url": authorize_url(&s, Some(&caller.user)).await?}),
-    ))
+    guard::code_attempt(&s, &ip, "oidc")?;
+    let (url, set) = authorize_url(&s, Some(&caller.user)).await?;
+    Ok((
+        [(header::SET_COOKIE, set)],
+        Json(serde_json::json!({ "url": url })),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -154,13 +208,18 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
-    match finish(&s, &ip, &headers, q).await {
+    let mut response = match finish(&s, &ip, &headers, q).await {
         Ok(response) => response,
         Err(Error(_, code, message)) => {
             tracing::info!(code, message, "single sign-on refused");
             to(&format!("/?sso_error={code}"))
         }
+    };
+    // The browser cookie is single-use, like the state.
+    if let Ok(clear) = HeaderValue::from_str(&browser_cookie(&s, "", 0)) {
+        response.headers_mut().append(header::SET_COOKIE, clear);
     }
+    response
 }
 struct Claims {
     subject: String,
@@ -177,14 +236,17 @@ async fn finish(s: &State, ip: &ClientIp, headers: &HeaderMap, q: Callback) -> R
     let (Some(code), Some(state)) = (q.code, q.state) else {
         return Err(Error::bad("Incomplete answer from the provider").code("sso_failed"));
     };
+    let expired = || Error::bad("The sign-in took too long; try again").code("sso_expired");
+    // Without this browser's cookie the state can't match: the sign-in began somewhere else.
+    let browser = browser_value(headers).ok_or_else(expired)?;
     let r = sqlx::query(
         "DELETE FROM oidc_states WHERE hash=? AND expires_at>? RETURNING verifier,nonce,link_user",
     )
-    .bind(hash(&state))
+    .bind(state_key(&state, browser))
     .bind(Utc::now().timestamp())
     .fetch_optional(&s.db)
     .await?
-    .ok_or_else(|| Error::bad("The sign-in took too long; try again").code("sso_expired"))?;
+    .ok_or_else(expired)?;
     let doc = discovery(s).await?;
     let failed = |why: &str| Error::bad(format!("Sign-in failed: {why}")).code("sso_failed");
     let token: serde_json::Value = reqwest::Client::new()
@@ -276,6 +338,11 @@ async fn finish(s: &State, ip: &ClientIp, headers: &HeaderMap, q: Callback) -> R
         Some(user) => user,
         None => create(s, cfg, issuer, &claims).await?,
     };
+    // Two-step sign-in applies here too: the provider stands in for the password only. The
+    // challenge travels in the fragment, which never reaches a server or a Referer header.
+    if let Some(challenge) = super::mfa::challenge_for(s, &user).await? {
+        return Ok(to(&format!("/#sso_mfa={challenge}")));
+    }
     let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id=?")
         .bind(&user)
         .fetch_one(&s.db)

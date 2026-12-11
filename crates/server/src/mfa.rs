@@ -305,7 +305,8 @@ async fn second_factor(
     Ok(used.rows_affected() == 1)
 }
 
-/// After a correct password: a challenge instead of a session when two-step sign-in is on.
+/// After a correct password (or single sign-on): a challenge instead of a session when two-step
+/// sign-in is on. Refused while the account has had too many wrong codes.
 pub(crate) async fn challenge_for(s: &State, user: &str) -> Result<Option<String>> {
     let on: Option<String> = sqlx::query_scalar("SELECT totp_secret FROM users WHERE id=?")
         .bind(user)
