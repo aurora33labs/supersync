@@ -616,19 +616,30 @@ pub async fn items(
         ),
         None => ("i.seq>?", "i.seq ASC".into(), f.cursor.unwrap_or(0), 0),
     };
+    // The page is chosen first; sizes, covers and statuses are worked out for its rows only
+    // (sorting by size still needs every item's size).
+    let size = "COALESCE((SELECT sum(up.size) FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head),0)";
+    let sort_size = if sorted == Some("size") {
+        format!(",{size} AS size")
+    } else {
+        String::new()
+    };
     let sql = format!(
-        "SELECT i.seq,i.id,i.project_id,i.kind,i.head,i.trashed,r.title,r.tags,r.created_at,substr(r.body,1,280) AS excerpt,u.display_name AS author,\
-         COALESCE((SELECT sum(up.size) FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head),0) AS size,\
-         (SELECT count(*) FROM attachments a WHERE a.item_id=i.id AND a.version=i.head) AS files,\
-         (SELECT a.id FROM attachments a WHERE a.item_id=i.id AND a.version=i.head ORDER BY a.rowid LIMIT 1) AS cover_id,\
-         (SELECT up.name FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head ORDER BY a.rowid LIMIT 1) AS cover_name,\
-         (SELECT up.media_type FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head ORDER BY a.rowid LIMIT 1) AS cover_type,{status_columns} \
+        "WITH page AS (SELECT i.seq{sort_size} \
          FROM items i JOIN revisions r ON r.item_id=i.id AND r.version=i.head JOIN users u ON u.id=r.author_id \
          WHERE i.project_id=? AND {seq_filter} AND i.trashed=? AND (? IS NULL OR i.seq IN (SELECT rowid FROM search WHERE search MATCH ?)) AND (? IS NULL OR i.kind=?) AND (? IS NULL OR u.username=?) \
          AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(r.tags) WHERE value=?)) \
          AND (? IS NULL OR r.created_at>=?) AND (? IS NULL OR r.created_at<?) \
          AND (? IS NULL OR i.status_id IN (SELECT value FROM json_each(?))) \
-         ORDER BY {order} LIMIT ? OFFSET {offset}",
+         ORDER BY {order} LIMIT ? OFFSET {offset}) \
+         SELECT i.seq,i.id,i.project_id,i.kind,i.head,i.trashed,r.title,r.tags,r.created_at,substr(r.body,1,280) AS excerpt,u.display_name AS author,\
+         {size} AS size,\
+         (SELECT count(*) FROM attachments a WHERE a.item_id=i.id AND a.version=i.head) AS files,\
+         (SELECT a.id FROM attachments a WHERE a.item_id=i.id AND a.version=i.head ORDER BY a.rowid LIMIT 1) AS cover_id,\
+         (SELECT up.name FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head ORDER BY a.rowid LIMIT 1) AS cover_name,\
+         (SELECT up.media_type FROM attachments a JOIN uploads up ON up.id=a.upload_id WHERE a.item_id=i.id AND a.version=i.head ORDER BY a.rowid LIMIT 1) AS cover_type,{status_columns} \
+         FROM page JOIN items i ON i.seq=page.seq JOIN revisions r ON r.item_id=i.id AND r.version=i.head JOIN users u ON u.id=r.author_id \
+         ORDER BY {order}",
         status_columns = super::workflow::COLUMNS
     );
     let rows = sqlx::query(&sql)

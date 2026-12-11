@@ -849,6 +849,72 @@ async fn catalog_filters_by_tag_and_sorts_by_title() {
 }
 
 #[tokio::test]
+async fn catalog_pages_sorted_by_size_keep_sizes_and_covers() {
+    let s = server().await;
+    let olga = s.account("olga").await;
+    let p = s
+        .ok("POST", "/projects", &olga, json!({"name":"Sizes"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (title, bytes) in [
+        ("Mid", Some(&b"three"[..3])),
+        ("Empty", None),
+        ("Big", Some(&b"fives"[..])),
+    ] {
+        let mut n = note(title);
+        if let Some(bytes) = bytes {
+            n["upload_ids"] = json!([upload(&s, &olga, &p, bytes).await]);
+        }
+        s.ok("POST", &format!("/projects/{p}/items"), &olga, n)
+            .await;
+    }
+    let page = |query: &'static str| {
+        let (s, olga, p) = (&s, &olga, &p);
+        async move {
+            s.ok(
+                "GET",
+                &format!("/projects/{p}/items?{query}"),
+                olga,
+                Value::Null,
+            )
+            .await
+        }
+    };
+    let rows = |page: &Value| -> Vec<(String, i64, i64)> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["title"].as_str().unwrap().to_string(),
+                    i["size"].as_i64().unwrap(),
+                    i["files"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let first = page("sort=size&limit=2").await;
+    assert_eq!(
+        rows(&first),
+        [("Big".to_string(), 5, 1), ("Mid".to_string(), 3, 1)]
+    );
+    assert_eq!(first["items"][0]["cover"]["name"], "data.bin");
+    assert_eq!(first["next_cursor"], 2);
+    let rest = page("sort=size&limit=2&cursor=2").await;
+    assert_eq!(rows(&rest), [("Empty".to_string(), 0, 0)]);
+    assert!(rest["items"][0]["cover"].is_null());
+    assert!(rest["next_cursor"].is_null());
+    let up = page("sort=size&dir=asc").await;
+    assert_eq!(
+        rows(&up).into_iter().map(|r| r.0).collect::<Vec<_>>(),
+        ["Empty", "Mid", "Big"]
+    );
+}
+
+#[tokio::test]
 async fn administrators_reach_every_project_from_the_web() {
     let s = server().await;
     let olga = s.account("olga").await;
