@@ -6,7 +6,7 @@ import { FileIcon } from './FileIcon';
 import { rebaseAttachments } from './files';
 import { bytes } from './format';
 import { errorText, t } from './i18n';
-import { Diff } from './Diff';
+import { Diff, Later } from './lazy';
 import { Markdown } from './Markdown';
 import { navigate, paths, setNavigationGuard } from './router';
 import { handoff, prefs, toast } from './store';
@@ -324,7 +324,9 @@ export function Composer({ project, itemId }: { project: Project; itemId?: strin
         </Callout>
       )}
       {conflict && theirs && theirs.from.version !== theirs.to.version && (
-        <Diff before={theirs.from} after={theirs.to} heading={t('composer.theirChanges', { from: theirs.from.version, to: theirs.to.version })} />
+        <Later>
+          <Diff before={theirs.from} after={theirs.to} heading={t('composer.theirChanges', { from: theirs.from.version, to: theirs.to.version })} />
+        </Later>
       )}
 
       <div className="composer-fields">
