@@ -16,13 +16,7 @@ COPY docs ./docs
 # Shown as version.commit in /api/aurora/health; optional.
 ARG SUPERSYNC_COMMIT=""
 ENV SUPERSYNC_COMMIT=$SUPERSYNC_COMMIT
-# Dependencies and build products stay in BuildKit cache mounts between builds, so a code change
-# rebuilds only this workspace; the binary is copied out because the mount is not in the layer.
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --release --locked -p supersync-server \
- && install -D target/release/supersync-server /out/supersync-server
+RUN cargo build --release --locked -p supersync-server
 
 FROM debian:bookworm-slim
 LABEL org.opencontainers.image.title="SuperSync" \
@@ -32,7 +26,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl restic \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --create-home supersync
-COPY --from=builder /out/supersync-server /usr/local/bin/supersync-server
+COPY --from=builder /src/target/release/supersync-server /usr/local/bin/supersync-server
 COPY --from=web /web/dist /usr/local/share/supersync/web
 COPY deploy/backup.sh /usr/local/bin/supersync-backup
 COPY deploy/entrypoint.sh /usr/local/bin/supersync-entrypoint
