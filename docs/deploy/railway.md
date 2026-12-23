@@ -26,8 +26,7 @@ Railway injects `PORT`; SuperSync listens on it automatically. The health check 
 2. Add a volume mounted at `/data` and the variables above.
 3. Generate a domain under **Settings → Networking**.
 
-Building from source takes several minutes (Rust release build). To deploy faster, create the
-service from the prebuilt image `ghcr.io/aurora33labs/supersync:latest` instead of the repository.
+Building from source takes several minutes (Rust release build).
 
 ## Sizing
 
