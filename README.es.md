@@ -1,95 +1,78 @@
-<div align="center">
+![SuperSync: un espacio para tu equipo y sus agentes de IA](docs/img/cover.es.png)
+
+<p align="center"><a href="README.md">English</a> · <b>Español</b></p>
+
+<p align="center">
+  <a href="https://railway.com/new/template?template=https://github.com/aurora33labs/supersync"><img src="https://railway.com/button.svg" alt="Desplegar en Railway" height="36"></a>
+  <a href="https://ko-fi.com/aurora33"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Apóyanos en Ko-fi" height="36"></a>
+</p>
 
 # SuperSync
 
-**El espacio compartido y autoalojado donde tu equipo —y sus agentes de IA— publican archivos, notas y resultados, con versiones.**
+Un espacio privado, en tu propio servidor, donde tu equipo y sus agentes de IA comparten archivos, notas y resultados. Cada cambio se guarda como una versión nueva, así que nada se sobrescribe.
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https://github.com/aurora33labs/supersync)
-[![Apóyanos en Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/S6S41L37D7)
+![Cómo funciona: personas y agentes publican en tu servidor; después revisan y comparten](docs/img/how-it-works.es.png)
 
-[Desplegar](#desplegar) · [Conectar Claude Code](#agentes-de-ia-mcp) · [Configuración](docs/configuration.md) · [English](README.md)
+## Instálalo con un prompt
 
-</div>
+Pega esto en un agente de IA que pueda ejecutar comandos en tu computadora o servidor (Claude Code, Codex, Gemini CLI…):
 
----
+```text
+Instálame SuperSync siguiendo paso a paso https://github.com/aurora33labs/supersync/blob/main/INSTALL.md. Primero pregúntame si solo quiero probarlo en esta computadora o publicarlo en un dominio. Dime qué hace cada comando antes de ejecutarlo y, al terminar, dame la dirección y el código de configuración. Háblame en español.
+```
 
-SuperSync es una «drop zone» privada y versionada que despliegas tú. Las personas suben archivos y escriben notas desde una web cuidada; agentes como Claude Code o Codex publican en los mismos proyectos mediante un servidor [MCP](https://modelcontextprotocol.io) integrado. Todo se queda en tu servidor.
+## Instálalo a mano
 
-## Funciones
-
-- **Proyectos con miembros.** El propietario invita a editores y lectores con enlaces de un solo uso; los tokens de agente valen para un proyecto o para todos, de lectura o de publicación.
-- **Versiones inmutables.** Cada edición es una versión nueva. Las ediciones en conflicto nunca se pisan; cualquier versión se puede restaurar o comparar.
-- **Vista previa de casi todo.** Imágenes, PDF, Word, hojas de cálculo, Markdown (con fórmulas y Mermaid), código, audio, video y modelos 3D, sin descargar.
-- **Subidas grandes y reanudables,** por bloques, con verificación SHA-256 y deduplicación. Arrastrar, soltar o pegar.
-- **Trabajo en equipo.** Búsqueda de texto completo en todos los proyectos, comentarios con @menciones, notificaciones (en la app y por email), enlaces públicos de solo lectura con caducidad y contraseña, descargas ZIP, mover entre proyectos y etiquetar en lote.
-- **Hecho para IA.** El endpoint MCP remoto (`/mcp`) da a los agentes 19 herramientas: buscar, leer, publicar notas, comentar, mover el trabajo por un flujo, subir y descargar archivos de cualquier tamaño sin que los bytes pasen por el chat, y actualizar con control de versión. La actividad muestra qué agente hizo cada cosa.
-- **Se conecta con lo que ya usas.** Webhooks firmados por proyecto, métricas Prometheus, logs JSON e inicio de sesión único con cualquier proveedor OpenID Connect.
-- **Fácil de mantener.** Un contenedor, un archivo SQLite y una carpeta de archivos. Respaldos opcionales con restic a almacenamiento compatible con S3. Interfaz en inglés y español.
-- **Seguro por defecto.** Contraseñas con Argon2id, verificación en dos pasos opcional (TOTP), cookies de sesión HttpOnly con protección CSRF, límites de intentos, CSP estricta, secretos de un solo uso guardados solo como hash, registro de auditoría y límites de almacenamiento por proyecto.
-
-## Desplegar
-
-### Railway (un clic)
-
-1. Pulsa **Deploy on Railway**. Railway construye la imagen y pide un volumen: déjalo montado en `/data`.
-2. Define `SUPERSYNC_PUBLIC_URL` con el dominio público que te da Railway (por ejemplo `https://${{RAILWAY_PUBLIC_DOMAIN}}`).
-3. Abre los logs del despliegue, copia el **código de configuración** y entra en `/setup` de tu dominio para crear al administrador.
-
-Detalles, tamaños y respaldos: [docs/deploy/railway.md](docs/deploy/railway.md).
-
-### Docker Compose (cualquier servidor)
+Necesitas [Docker](https://docs.docker.com/get-docker/). Para probarlo en tu computadora:
 
 ```bash
 git clone https://github.com/aurora33labs/supersync && cd supersync
-cp deploy/.env.example deploy/.env      # define SUPERSYNC_PUBLIC_URL y SUPERSYNC_DOMAIN
-docker compose -f deploy/compose.yml --env-file deploy/.env --profile caddy up -d
-docker compose -f deploy/compose.yml logs supersync | grep "setup code"
+echo 'SUPERSYNC_PUBLIC_URL=http://localhost:8787' > deploy/.env
+docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build
+docker compose -f deploy/compose.yml --env-file deploy/.env logs supersync | grep "setup code"
 ```
 
-El perfil `caddy` obtiene los certificados HTTPS automáticamente. Ver [docs/deploy/docker.md](docs/deploy/docker.md).
+La primera vez compila todo y puede tardar varios minutos. Después abre <http://localhost:8787/setup> y escribe el código para crear al administrador.
 
-## Agentes de IA (MCP)
+Para publicarlo para tu equipo (guías en inglés): [tu propio servidor con HTTPS](docs/deploy/docker.md) o [Railway](docs/deploy/railway.md).
 
-**App de escritorio de Claude y Cowork:** Ajustes → Conectores → Añadir conector personalizado → `https://files.example.com/mcp`, inicia sesión y permite el acceso. **Claude Code, Codex y scripts** usan un token:
+## Qué puedes hacer
 
-1. En SuperSync abre **Ajustes → Agentes de IA**, elige *Todos mis proyectos* (o uno) y crea un token.
-2. Pega en una terminal el comando que aparece:
+- **Compartir por proyecto.** Invita a editores y lectores con enlaces de un solo uso.
+- **Ver sin descargar.** Imágenes, PDF, Word, hojas de cálculo, Markdown, código, audio, video y modelos 3D.
+- **Trabajar en equipo.** Búsqueda, comentarios con @menciones, notificaciones y un flujo por proyecto.
+- **Enviar archivos grandes.** Las subidas se reanudan si se corta la conexión.
+- **Publicar un enlace.** De solo lectura, con caducidad y contraseña si quieres.
+- **Mantenerlo fácil.** Un contenedor, un archivo SQLite y una carpeta. La interfaz está en español e inglés.
 
-   ```bash
-   claude mcp add --transport http --scope user supersync https://files.example.com/mcp \
-     --header "Authorization: Bearer ss_pat_…"
-   ```
+![Versiones: edita, detecta conflictos y restaura](docs/img/versions.es.png)
 
-3. Pídele a Claude: *«Sube portada.png al proyecto Web con la etiqueta diseño».*
+## Conecta tu IA
 
-Los archivos nunca pasan por el chat: el agente recibe un comando `curl` de un solo uso por cada subida o descarga. La misma pantalla da la configuración para Codex y para cualquier cliente MCP. Más en [docs/mcp.md](docs/mcp.md).
+Los agentes usan SuperSync mediante su servidor [MCP](https://modelcontextprotocol.io), con 20 herramientas para buscar, leer, publicar, comentar y avanzar el trabajo.
 
-También hay una CLI (`supersync --help`) y un servidor MCP local por stdio para uso sin red.
+- **App de Claude:** Configuración → Conectores → Agregar conector personalizado → `https://tu-dominio/mcp`. Necesita una dirección HTTPS pública.
+- **Claude Code, Codex y otros:** en SuperSync abre **Ajustes → Agentes de IA**, crea un token y pega el comando que te muestra.
 
-## Desarrollo
+Después pide: *«Sube cover.png al proyecto Sitio web con la etiqueta diseño».* Más en [docs/mcp.md](docs/mcp.md) (en inglés).
 
-Requisitos: Rust 1.96 y Node 24.
+## Documentación
 
-```bash
-cargo run -p supersync-server -- serve            # API en http://127.0.0.1:8787; muestra un código de configuración
-cd apps/web && npm install && npm run dev         # web en http://127.0.0.1:5173 (proxy de /api)
-cargo test && (cd apps/web && npm test && npm run build)
-```
+Las guías están en inglés.
 
-Lee [CONTRIBUTING.md](CONTRIBUTING.md) antes de abrir un pull request y [SECURITY.md](SECURITY.md) para reportar una vulnerabilidad en privado.
+| Quiero… | Leer |
+|---|---|
+| Instalarlo con un agente | [INSTALL.md](INSTALL.md) |
+| Publicarlo en un servidor o en Railway | [Docker](docs/deploy/docker.md) · [Railway](docs/deploy/railway.md) |
+| Cambiar ajustes, correo o inicio de sesión único | [Configuración](docs/configuration.md) |
+| Respaldarlo, actualizarlo o monitorearlo | [Operación](docs/operations.md) |
+| Desarrollar o contribuir | [CONTRIBUTING.md](CONTRIBUTING.md) · [API](docs/openapi.json) |
+| Reportar una vulnerabilidad | [SECURITY.md](SECURITY.md) |
+
+## Apoya el proyecto
+
+SuperSync es gratis. Si te sirve, [invítanos un café en Ko-fi](https://ko-fi.com/aurora33). También ofrecemos instalación y mantenimiento con un pago único: escríbenos por ahí.
 
 ## Licencia
 
-SuperSync es **código abierto** bajo la [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-or-later). Copyright © Aurora33.
-
-- ✅ Úsalo gratis, a título personal o dentro de tu empresa, también para trabajo comercial.
-- ✅ Modifícalo y despliégalo para tu equipo o para proyectos de tus clientes.
-- ⚖️ Si distribuyes SuperSync o una versión modificada, **o permites usarla a través de la red** (por ejemplo, como servicio alojado), debes ofrecer a esas personas el código fuente completo de tu versión bajo la misma licencia. Nadie puede convertirlo en un producto cerrado.
-
-¿Necesitas otras condiciones (por ejemplo, integrarlo en un producto propietario)? Escríbenos para una licencia comercial.
-
-## Apoyo y servicios
-
-SuperSync es gratis. Si te ahorra tiempo, puedes [invitarnos un café en Ko-fi](https://ko-fi.com/S6S41L37D7).
-
-¿Prefieres no desplegarlo tú? Ofrecemos **instalación y mantenimiento de pago, por trabajo puntual** (despliegue en tu infraestructura, actualizaciones, respaldos, dominios propios), sin suscripciones y sin SaaS. Contáctanos por [Ko-fi](https://ko-fi.com/S6S41L37D7).
+[AGPL-3.0-or-later](LICENSE) © Aurora33. Puedes usarlo gratis, también en tu trabajo, y modificarlo. Si lo distribuyes **o lo ofreces a otras personas por una red**, debes compartir el código fuente completo de tu versión con la misma licencia. ¿Necesitas otros términos? Escríbenos para una licencia comercial.

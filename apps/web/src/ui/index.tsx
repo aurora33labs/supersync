@@ -440,7 +440,7 @@ export function Toaster() {
 
 /* ---------- Ko-fi ---------- */
 
-export const KOFI_URL = 'https://ko-fi.com/S6S41L37D7';
+export const KOFI_URL = 'https://ko-fi.com/aurora33';
 /** The Ko-fi button, drawn locally: no third-party script on private instances. */
 export function KofiButton({ compact }: { compact?: boolean }) {
   return (
