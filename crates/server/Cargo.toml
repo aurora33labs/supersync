@@ -18,7 +18,7 @@ sqlx.workspace = true
 clap.workspace = true
 axum = "0.8"
 argon2 = "0.6"
-tower-http = { version = "0.6", features = ["trace", "limit", "set-header", "fs", "timeout", "compression-gzip", "compression-br", "request-id", "util", "cors"] }
+tower-http = { version = "0.7", features = ["trace", "limit", "set-header", "fs", "timeout", "compression-gzip", "compression-br", "request-id", "util", "cors"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
@@ -31,7 +31,7 @@ reqwest.workspace = true
 hmac = "0.13"
 sha1 = "0.11"
 data-encoding = "2"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 crc32fast = "1"
 [dev-dependencies]
