@@ -15,7 +15,7 @@ clap.workspace = true
 uuid.workspace = true
 rmcp = { version = "3", features = ["transport-io"] }
 schemars = "1"
-rpassword = "7"
+rpassword = "8"
 
 sha2.workspace = true
 hex.workspace = true
